@@ -1,0 +1,54 @@
+ei;sector;ref_year;active;factor_mask;regrid_mask;pollutants;path;frequency;source_type;coverage;p_vertical;p_month;p_week;p_day;p_hour;p_speciation;comment
+GFASv12;;2023;1;;;co,nox_no,pm25,oc,bc,so2,nh3;<data_path>/ecmwf/gfas/daily_mean;daily;point;global;method=sovief,approach=uniform;;;;H001;E001;
+OMI-HTAPv2;elevated;2017;1;;;so2;<data_path>/OMI-HTAP/hermesv3_gr_pp/monthly_mean;monthly;area;global;;;W002;;H002;E096;
+OMI-HTAPv2;surface;2017;1;;;so2;<data_path>/OMI-HTAP/hermesv3_gr_pp/monthly_mean;monthly;area;global;;;W003;;H004;E096;
+wiedinmyer;;2010;1;;;bc,co,nh3,nox_no,oc,pm10,pm25,so2;<data_path>/ucar/wiedinmyer/yearly_mean;yearly;area;global;;M001;W001;;H008;E009;
+bourtsoukidis;;2020;1;;;ch4;<data_path>/bourtsoukidisetal/yearly_mean;yearly;point;global;;M001;W001;;H001;E097;Red Sea
+iasi;;2016;1;;;nh3;<data_path>/IASI/yearly_mean;yearly;point;global;;M001;W001;;H001;E098;Red Sea
+caseiro;;2017;1;;;bc;<data_path>/caseiroetal/yearly_mean;yearly;area;global;;M001;W001;;H001;E199;flaring 30*BC from Caseiro et al.
+CAMS-GLOB-SHIP_v32;;2022;1;;;co,nox_no,oc,ec,so4,ash,so2,co2,ch4;<data_path>/cams_glob_shipv32/daily_mean;daily;area;global;;;W001;;H001;E190;APs and GHGs without NMVOC
+EDGARv81_AP;ags;2022;1;;;nox_no2,nh3,pm10,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E833;
+EDGARv81_AP;awb;2022;1;;;nox_no2,co,so2,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E834;
+EDGARv81_AP;che;2022;1;;;nox_no2,co,so2,nh3,pm10,bc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E835;
+EDGARv81_AP;ene;2022;1;;;nox_no2,co,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W002;;H002;E836;
+EDGARv81_AP;ind;2022;1;;;nox_no2,co,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E839;
+EDGARv81_AP;iro;2022;1;;;nox_no2,co,so2,pm10,bc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E840;
+EDGARv81_AP;nfe;2022;1;;;nox_no2,co,so2,pm10,bc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E843;
+EDGARv81_AP;mnm;2022;1;;;nox_no2,nh3,pm10,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E841;
+EDGARv81_AP;pro_fff;2022;1;;;nox_no2,co,so2,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E845;
+EDGARv81_AP;pru_sol;2022;1;;;nh3,pm10,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W004;;H005;E846;
+EDGARv81_AP;rco;2022;1;;;nox_no2,co,so2,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H003;E847;
+EDGARv81_AP;ref_trf;2022;1;;;nox_no2,co,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E848;
+EDGARv81_AP;swd_inc;2022;1;;;nox_no2,co,so2,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E849;
+EDGARv81_AP;swd_ldf;2022;1;;;nh3,pm10,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E850;
+EDGARv81_AP;tnr_aviation_cds;2022;0;;;nox_no2,co,so2,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E851;
+EDGARv81_AP;tnr_aviation_crs;2022;0;;;nox_no2,co,so2,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E852;
+EDGARv81_AP;tnr_aviation_lto;2022;1;;;nox_no2,co,so2,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E853;
+EDGARv81_AP;tnr_other;2022;1;;;nox_no2,co,so2,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E854;
+EDGARv81_AP;tnr_ship;2022;0;;;nox_no2,co,so2,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E855;
+EDGARv81_AP;tro;2022;1;;;nox_no2,co,so2,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W005;;weekday=H006, saturday=H009, sunday=H010;E856;
+EDGARv81_AP;wwt;2022;1;;;nh3;<data_path>/EDGAR/v81_AP/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E858;
+EDGAR_2024_GHG;ags;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E700;
+EDGAR_2024_GHG;awb;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E701;
+EDGAR_2024_GHG;che;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E700;
+EDGAR_2024_GHG;ene;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W002;;H002;E700;
+EDGAR_2024_GHG;enf;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E701;
+EDGAR_2024_GHG;ind;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E700;
+EDGAR_2024_GHG;iro;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H004;E700;
+EDGAR_2024_GHG;mnm;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E701;
+EDGAR_2024_GHG;nmm;2023;1;;;co2;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E702;
+EDGAR_2024_GHG;pro_coal;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
+EDGAR_2024_GHG;pro_fff;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;pro_gas;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
+EDGAR_2024_GHG;pro_oil;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
+EDGAR_2024_GHG;rco;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H003;E700;
+EDGAR_2024_GHG;ref_trf;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;swd_inc;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;swd_ldf;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
+EDGAR_2024_GHG;tnr_aviation_cds;2023;0;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;tnr_aviation_crs;2023;0;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;tnr_aviation_lto;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;tnr_other;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;tnr_ship;2023;0;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;tro;2023;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W005;;weekday=H006, saturday=H009, sunday=H010;E700;
+EDGAR_2024_GHG;wwt;2023;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;

@@ -11,6 +11,7 @@ the output NetCDF before writing atomically to --out-file.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import configparser
 import csv
 from datetime import date, datetime, timedelta, timezone
@@ -74,6 +75,90 @@ def _load_runtime_config(repo_root: Path) -> dict:
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     return cfg.get("runtime", {}) or {}
+
+
+_WEIGHT_BUILD_LOCK_PATH = Path("/tmp/hermes_weight_build.lock")
+
+
+def get_available_memory_gb() -> float:
+    """Return available host RAM in GiB from /proc/meminfo (or sysconf fallback)."""
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        for line in meminfo.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                kb = int(line.split()[1])
+                return kb / (1024.0 * 1024.0)
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_sz = os.sysconf("SC_PAGE_SIZE")
+        return 0.6 * (pages * page_sz) / (1024.0**3)
+    except Exception:
+        return 64.0
+
+
+def has_cold_weight_matrices(aux_dir: Path, ntasks: int) -> bool:
+    """Return True if domain ESMF Weight_Matrix_<inv>_<ntasks>.nc files still need building."""
+    if not aux_dir.is_dir():
+        return True
+    caseiro_mat = aux_dir / f"Weight_Matrix_caseiro_{ntasks}.nc"
+    mats = list(aux_dir.glob(f"Weight_Matrix_*_{ntasks}.nc"))
+    return (not caseiro_mat.is_file()) or (len(mats) < 3)
+
+
+def resolve_memory_aware_concurrency(
+    req_tasks: int,
+    req_day_workers: int | str,
+    aux_dir: Path,
+    expected_nx: int,
+    *,
+    mem_reserve_gb: float = 12.0,
+    cold_rank_gb: float = 18.0,
+    warm_rank_gb: float = 4.0,
+) -> tuple[int, int, dict[str, float | int | bool]]:
+    """
+    Clamp MPI rank count (`ntasks`) and concurrent day chunks (`day_workers`) using
+    live `MemAvailable` so cold `ESMF.Regrid` (`~18 GiB/rank`) and warm runs (`~4 GiB/rank`)
+    cannot push the host into OOM when co-existing with other model simulations.
+    """
+    avail_gb = get_available_memory_gb()
+    usable_gb = max(4.0, avail_gb - float(mem_reserve_gb))
+    cpu_count = os.cpu_count() or 4
+
+    cold = has_cold_weight_matrices(aux_dir, req_tasks)
+    per_rank_gb = float(cold_rank_gb if cold else warm_rank_gb)
+    max_tasks_mem = max(1, int(usable_gb // per_rank_gb))
+    eff_tasks = max(1, min(int(req_tasks), max(1, expected_nx // 2), max_tasks_mem))
+    if eff_tasks != req_tasks:
+        cold = has_cold_weight_matrices(aux_dir, eff_tasks)
+
+    max_warm_workers = max(1, int(usable_gb // (eff_tasks * float(warm_rank_gb))))
+    max_cpu_workers = max(1, max(1, cpu_count // 2) // eff_tasks)
+    safe_max_workers = max(1, min(max_warm_workers, max_cpu_workers))
+
+    if isinstance(req_day_workers, str) and req_day_workers.strip().lower() == "auto":
+        eff_day_workers = safe_max_workers
+    else:
+        eff_day_workers = max(1, min(int(req_day_workers), safe_max_workers))
+
+    est_cold_gb = eff_tasks * (float(cold_rank_gb) if cold else float(warm_rank_gb))
+    est_warm_gb = eff_tasks * eff_day_workers * float(warm_rank_gb)
+    info: dict[str, float | int | bool] = {
+        "avail_gb": round(avail_gb, 1),
+        "usable_gb": round(usable_gb, 1),
+        "cold": cold,
+        "eff_tasks": eff_tasks,
+        "eff_day_workers": eff_day_workers,
+        "safe_max_workers": safe_max_workers,
+        "est_cold_gb": round(est_cold_gb, 1),
+        "est_warm_gb": round(est_warm_gb, 1),
+    }
+    print(
+        f"[HERMES-MemGuard] MemAvailable={info['avail_gb']} GiB (usable={info['usable_gb']} GiB), "
+        f"cold={cold} -> ntasks={eff_tasks}, day_workers={eff_day_workers} "
+        f"(est peak cold={info['est_cold_gb']} GiB, warm_parallel={info['est_warm_gb']} GiB)",
+        flush=True,
+    )
+    return eff_tasks, eff_day_workers, info
 
 
 def _resolve_ntasks(
@@ -372,6 +457,15 @@ def _prepare_cross_table(
     return ephemeral_csv
 
 
+def _read_hermes_conf(conf_path: Path) -> configparser.ConfigParser:
+    """Parse HERMES INI `.conf` flatly (handling 4-space indented block style in `[DOMAIN]`)."""
+    cp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
+    cp.optionxform = str
+    dedented = "\n".join(line.lstrip() for line in conf_path.read_text(encoding="utf-8").splitlines())
+    cp.read_string(dedented)
+    return cp
+
+
 def _write_run_conf(
     base_conf: Path,
     tmp_dir: Path,
@@ -386,9 +480,7 @@ def _write_run_conf(
     vertical_desc_path: Path | None = None,
     aux_suffix: str = "",
 ) -> tuple[Path, Path]:
-    cp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
-    cp.optionxform = str
-    cp.read(base_conf, encoding="utf-8")
+    cp = _read_hermes_conf(base_conf)
 
     out_dir = tmp_dir / out_sub
     (out_dir / "logs").mkdir(parents=True, exist_ok=True)
@@ -587,6 +679,7 @@ def generate_wrfchemi(
     hours: int | None = None,
     vertical_mode: str = "surface",
     exclude_sectors: list[str] | tuple[str, ...] | None = None,
+    day_workers: int | str = 1,
 ) -> Path:
     repo_root = _repo_root()
     paths = _load_runtime_paths(repo_root, work_dir_override=work_dir)
@@ -627,8 +720,7 @@ def generate_wrfchemi(
         expected_nx = int(lcc_params["nx"])
         expected_ny = int(lcc_params["ny"])
     else:
-        cp_tmp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
-        cp_tmp.read(base_conf, encoding="utf-8")
+        cp_tmp = _read_hermes_conf(base_conf)
         expected_nx = int(float(cp_tmp["DOMAIN"]["nx"]))
         expected_ny = int(float(cp_tmp["DOMAIN"]["ny"]))
 
@@ -662,6 +754,9 @@ def generate_wrfchemi(
             aux_suffix=aux_suffix,
         )
         aux_dir.mkdir(parents=True, exist_ok=True)
+        eff_tasks, eff_day_workers, mem_info = resolve_memory_aware_concurrency(
+            eff_tasks, day_workers, aux_dir, expected_nx
+        )
         lock_path = aux_dir / ".hermes_aux.lock"
         print(f"[HERMES-CLI] Acquiring domain auxiliary lock {lock_path}...", flush=True)
         with open(lock_path, "w", encoding="utf-8") as lock_f:
@@ -701,10 +796,57 @@ def generate_wrfchemi(
                 mpi_prefix = [mpirun_bin, "-np", str(eff_tasks)]
 
             if ts_type == "daily":
+                # Per-day execution prevents daily/monthly inputs (CAMS-GLOB-SHIP, GFAS, OMI-HTAP)
+                # from staying frozen at start_date when num_days > 1.
+                chunks = [
+                    (
+                        i,
+                        start_dt + timedelta(days=i),
+                        1,
+                        f"HERMESv3_{(start_dt + timedelta(days=i)).strftime('%Y%m%d')}.nc",
+                    )
+                    for i in range(num_days)
+                ]
+                print(
+                    f"[HERMES-CLI] Running HERMESv3 daily ({eff_tasks} ranks, day_workers={eff_day_workers}, "
+                    f"cluster={eff_cluster}): start={start_date}, days={num_days}, grid={expected_nx}x{expected_ny}, "
+                    f"vmode={vertical_mode}, gfas={gfas_mode}",
+                    flush=True,
+                )
+            else:
+                chunks = []
+                remaining = expected_steps
+                cursor_dt = start_dt
+                day_idx = 0
+                while remaining > 0:
+                    day_hours = min(24 - cursor_dt.hour, remaining)
+                    chunks.append(
+                        (
+                            day_idx,
+                            cursor_dt,
+                            day_hours,
+                            f"HERMESv3_{cursor_dt.strftime('%Y%m%d%H')}.nc",
+                        )
+                    )
+                    remaining -= day_hours
+                    cursor_dt += timedelta(hours=day_hours)
+                    day_idx += 1
+                print(
+                    f"[HERMES-CLI] Running HERMESv3 hourly ({eff_tasks} ranks, day_workers={eff_day_workers}, "
+                    f"cluster={eff_cluster}): start={start_date}, hours={expected_steps}, grid={expected_nx}x{expected_ny}, "
+                    f"vmode={vertical_mode}, gfas={gfas_mode}",
+                    flush=True,
+                )
+
+            # Pre-stage cross tables and configs sequentially so worker threads never contend on GFAS staging
+            prepared_jobs: list[tuple[int, datetime, int, Path, Path]] = []
+            for day_idx, chunk_dt, chunk_steps, expected_fname in chunks:
+                day_tmp = tmp_dir / f"day_{day_idx:03d}"
+                day_tmp.mkdir(parents=True, exist_ok=True)
                 ephemeral_csv = _prepare_cross_table(
                     base_csv,
-                    tmp_dir,
-                    start_dt,
+                    day_tmp,
+                    chunk_dt,
                     paths["data_path"],
                     gfas_raw_dir,
                     gfas_pp_dir,
@@ -717,96 +859,60 @@ def generate_wrfchemi(
                 )
                 run_conf, _ = _write_run_conf(
                     base_conf,
-                    tmp_dir,
+                    day_tmp,
                     paths,
                     ephemeral_csv,
-                    start_dt,
-                    num_days,
+                    chunk_dt,
+                    chunk_steps,
                     lcc_params,
-                    timestep_type="daily",
+                    conf_name=f"hermes_day_{day_idx:03d}.conf",
+                    out_sub="out",
+                    timestep_type=ts_type,
                     vertical_desc_path=vertical_desc_path,
                     aux_suffix=aux_suffix,
                 )
+                prepared_jobs.append((day_idx, chunk_dt, chunk_steps, run_conf, day_tmp / "out" / expected_fname))
+
+            def _run_day_job(job: tuple[int, datetime, int, Path, Path]) -> Path:
+                d_idx, c_dt, c_steps, r_conf, expected_out = job
                 print(
-                    f"[HERMES-CLI] Running HERMESv3 ({eff_tasks} ranks, cluster={eff_cluster}): "
-                    f"start={start_date}, daily_steps={num_days}, grid={expected_nx}x{expected_ny}, "
-                    f"vmode={vertical_mode}, gfas={gfas_mode}",
+                    f"[HERMES-CLI]  - Day chunk {d_idx + 1}/{len(prepared_jobs)}: "
+                    f"{c_dt.strftime('%Y-%m-%d %H:%M')} ({c_steps} {ts_type} step(s))...",
                     flush=True,
                 )
                 subprocess.run(
-                    mpi_prefix + [str(hermes_python), str(hermes_entry), "-c", str(run_conf)],
+                    mpi_prefix + [str(hermes_python), str(hermes_entry), "-c", str(r_conf)],
                     env=sub_env,
                     check=True,
                 )
-                produced = tmp_dir / "out" / f"HERMESv3_{start_dt.strftime('%Y%m%d')}.nc"
-                if not produced.is_file():
-                    raise FileNotFoundError(f"Expected HERMES output missing at {produced}")
-                merged_local = produced
-            else:
-                # Per-day execution ensures daily CAMS-GLOB-SHIP, monthly OMI-HTAP, and GFAS update every day.
-                part_paths: list[Path] = []
-                remaining = expected_steps
-                day_idx = 0
-                print(
-                    f"[HERMES-CLI] Running HERMESv3 hourly ({eff_tasks} ranks, cluster={eff_cluster}): "
-                    f"start={start_date}, hours={expected_steps}, grid={expected_nx}x{expected_ny}, "
-                    f"vmode={vertical_mode}, gfas={gfas_mode}",
-                    flush=True,
-                )
-                while remaining > 0:
-                    day_dt = start_dt + timedelta(days=day_idx)
-                    day_hours = min(24, remaining)
-                    day_tmp = tmp_dir / f"day_{day_idx:02d}"
-                    day_tmp.mkdir(parents=True, exist_ok=True)
-                    ephemeral_csv = _prepare_cross_table(
-                        base_csv,
-                        day_tmp,
-                        day_dt,
-                        paths["data_path"],
-                        gfas_raw_dir,
-                        gfas_pp_dir,
-                        gfas_mode,
-                        gfas_lookback_days,
-                        repo_root,
-                        hermes_python,
-                        sub_env,
-                        exclude_sectors=excl_set,
-                    )
-                    run_conf, _ = _write_run_conf(
-                        base_conf,
-                        day_tmp,
-                        paths,
-                        ephemeral_csv,
-                        day_dt,
-                        day_hours,
-                        lcc_params,
-                        conf_name=f"hermes_day_{day_idx:02d}.conf",
-                        out_sub="out",
-                        timestep_type="hourly",
-                        vertical_desc_path=vertical_desc_path,
-                        aux_suffix=aux_suffix,
-                    )
-                    print(
-                        f"[HERMES-CLI]  - Day chunk {day_dt.strftime('%Y-%m-%d')} ({day_hours}h)...",
-                        flush=True,
-                    )
-                    subprocess.run(
-                        mpi_prefix + [str(hermes_python), str(hermes_entry), "-c", str(run_conf)],
-                        env=sub_env,
-                        check=True,
-                    )
-                    day_out = day_tmp / "out" / f"HERMESv3_{day_dt.strftime('%Y%m%d%H')}.nc"
-                    if not day_out.is_file():
-                        nc_candidates = sorted((day_tmp / "out").glob("HERMESv3_*.nc"))
-                        if len(nc_candidates) == 1:
-                            day_out = nc_candidates[0]
-                    if not day_out.is_file():
-                        raise FileNotFoundError(f"Expected HERMES hourly chunk missing at {day_out}")
-                    part_paths.append(day_out)
-                    remaining -= day_hours
-                    day_idx += 1
+                if not expected_out.is_file():
+                    nc_candidates = sorted(expected_out.parent.glob("HERMESv3_*.nc"))
+                    if len(nc_candidates) == 1:
+                        return nc_candidates[0]
+                    raise FileNotFoundError(f"Expected HERMES chunk missing at {expected_out}")
+                return expected_out
 
-                merged_local = tmp_dir / "HERMESv3_hourly_merged.nc"
+            # Run chunk 0 first (serialized across host when cold) to warm up Weight_Matrix & WorldMask caches
+            if mem_info["cold"]:
+                print(f"[HERMES-MemGuard] Acquiring cold weight-build lock {_WEIGHT_BUILD_LOCK_PATH}...", flush=True)
+                with open(_WEIGHT_BUILD_LOCK_PATH, "w", encoding="utf-8") as wb_f:
+                    fcntl.flock(wb_f.fileno(), fcntl.LOCK_EX)
+                    part_paths: list[Path] = [_run_day_job(prepared_jobs[0])]
+            else:
+                part_paths = [_run_day_job(prepared_jobs[0])]
+            if len(prepared_jobs) > 1:
+                run_workers = min(eff_day_workers, len(prepared_jobs) - 1)
+                if run_workers > 1:
+                    with ThreadPoolExecutor(max_workers=run_workers) as pool:
+                        part_paths.extend(list(pool.map(_run_day_job, prepared_jobs[1:])))
+                else:
+                    for job in prepared_jobs[1:]:
+                        part_paths.append(_run_day_job(job))
+
+            if len(part_paths) == 1:
+                merged_local = part_paths[0]
+            else:
+                merged_local = tmp_dir / f"HERMESv3_{ts_type}_merged.nc"
                 _concat_hermes_netcdfs(part_paths, merged_local, start_dt)
 
             validate_hermes_output(
@@ -841,6 +947,7 @@ def main() -> None:
     parser.add_argument("--cluster", default=None, help="Cluster profile name in config.yaml runtime.clusters (e.g., local_workstation, azure_rccg, shaheen)")
     parser.add_argument("--gfas-mode", choices=["nrt_persist", "historical", "off"], default="nrt_persist")
     parser.add_argument("--gfas-lookback-days", type=int, default=5)
+    parser.add_argument("--day-workers", default="1", help="Concurrent calendar days ('auto' or int) after Day-0 cache warm-up")
     parser.add_argument("--work-dir", type=Path, default=None, help="HERMES work dir root override")
     args = parser.parse_args()
 
@@ -863,6 +970,7 @@ def main() -> None:
         hours=args.hours,
         vertical_mode=args.vertical_mode,
         exclude_sectors=excl,
+        day_workers=args.day_workers,
     )
 
 
