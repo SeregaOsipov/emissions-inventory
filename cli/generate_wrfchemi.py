@@ -121,8 +121,8 @@ def has_cold_weight_matrices(aux_dir: Path, ntasks: int) -> bool:
     """Return True if domain ESMF Weight_Matrix files still need building (shared or legacy)."""
     if not aux_dir.is_dir():
         return True
-    if _shared_weight_cache_has_matrices(aux_dir):
-        return False
+    if (aux_dir / "temporal_coords.nc").is_file():
+        return not _shared_weight_cache_has_matrices(aux_dir)
     caseiro_mat = aux_dir / f"Weight_Matrix_caseiro_{ntasks}.nc"
     mats = list(aux_dir.glob(f"Weight_Matrix_*_{ntasks}.nc"))
     return (not caseiro_mat.is_file()) or (len(mats) < 3)
