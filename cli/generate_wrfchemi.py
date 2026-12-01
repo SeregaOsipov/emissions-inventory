@@ -287,6 +287,7 @@ def _prepare_cross_table(
     repo_root: Path,
     hermes_python: Path,
     sub_env: dict[str, str],
+    exclude_sectors: set[str] | None = None,
 ) -> Path:
     with open(src_cross_table, "r", encoding="utf-8", newline="") as f:
         rows = list(csv.reader(f, delimiter=";"))
@@ -306,7 +307,10 @@ def _prepare_cross_table(
     if chosen_gfas_nc is not None and chosen_gfas_dt != start_dt:
         mv_dir = gfas_stage_dir / "multivar"
         mv_dir.mkdir(parents=True, exist_ok=True)
-        (mv_dir / f"ga_{start_compact}.nc").symlink_to(chosen_gfas_nc)
+        stage_link = mv_dir / f"ga_{start_compact}.nc"
+        if stage_link.is_symlink() or stage_link.exists():
+            stage_link.unlink()
+        stage_link.symlink_to(chosen_gfas_nc)
         print(
             f"[HERMES-CLI] GFASv12 NRT persist: {start_dt.strftime('%Y-%m-%d')} -> "
             f"{chosen_gfas_nc.name}",
@@ -314,12 +318,17 @@ def _prepare_cross_table(
         )
 
     ship_stage_dir = tmp_dir / "ship_stage" / "daily_mean"
+    excl = {s.strip().lower() for s in (exclude_sectors or set()) if s.strip()}
     for r in rows[1:]:
         if len(r) < len(header):
             continue
         ei = r[col_idx["ei"]]
+        sector_val = str(r[col_idx["sector"]]).strip().lower()
         active = str(r[col_idx["active"]]).strip() == "1"
         if not active:
+            continue
+        if excl and (sector_val in excl or f"{ei.lower()}:{sector_val}" in excl):
+            r[col_idx["active"]] = "0"
             continue
 
         if ei.startswith("GFAS"):
@@ -369,10 +378,13 @@ def _write_run_conf(
     paths: dict[str, Path],
     cross_table: Path,
     start_dt: datetime,
-    days: int,
+    step_count: int,
     lcc_params: dict[str, float | int | str] | None,
     conf_name: str = "hermes_run.conf",
     out_sub: str = "out",
+    timestep_type: str = "daily",
+    vertical_desc_path: Path | None = None,
+    aux_suffix: str = "",
 ) -> tuple[Path, Path]:
     cp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
     cp.optionxform = str
@@ -385,34 +397,37 @@ def _write_run_conf(
     cp["GENERAL"]["data_path"] = str(paths["data_path"])
     cp["GENERAL"]["output_dir"] = str(out_dir)
     cp["GENERAL"]["output_name"] = "HERMESv3_<date>.nc"
-    cp["GENERAL"]["start_date"] = start_dt.strftime("%Y/%m/%d 00:00:00")
+    cp["GENERAL"]["start_date"] = start_dt.strftime("%Y/%m/%d %H:%M:%S")
     if "end_date" in cp["GENERAL"]:
         del cp["GENERAL"]["end_date"]
-    cp["GENERAL"]["output_timestep_type"] = "daily"
-    cp["GENERAL"]["output_timestep_num"] = str(days)
+    cp["GENERAL"]["output_timestep_type"] = timestep_type
+    cp["GENERAL"]["output_timestep_num"] = str(step_count)
     cp["GENERAL"]["output_timestep_freq"] = "1"
     cp["GENERAL"]["first_time"] = "0"
     cp["GENERAL"]["erase_auxiliary_files"] = "0"
+
+    if vertical_desc_path is not None:
+        cp["DOMAIN"]["vertical_description"] = str(vertical_desc_path)
 
     if lcc_params is not None:
         cp["DOMAIN"]["domain_type"] = "lcc"
         for k in ("lat_1", "lat_2", "lon_0", "lat_0", "nx", "ny", "inc_x", "inc_y", "x_0", "y_0"):
             cp["DOMAIN"][k] = str(lcc_params[k])
-        aux_rel = f"WRF_CHEM_<domain_type>_<resolution>_{lcc_params['nx']}_{lcc_params['ny']}"
+        aux_rel = f"WRF_CHEM_<domain_type>_<resolution>_{lcc_params['nx']}_{lcc_params['ny']}{aux_suffix}"
         cp["DOMAIN"]["auxiliary_files_path"] = str(paths["output_dir"] / "auxiliary_files" / aux_rel)
         aux_dir = paths["output_dir"] / "auxiliary_files" / (
             f"WRF_CHEM_lcc_{float(lcc_params['inc_x'])}_{float(lcc_params['inc_y'])}"
-            f"_{lcc_params['nx']}_{lcc_params['ny']}"
+            f"_{lcc_params['nx']}_{lcc_params['ny']}{aux_suffix}"
         )
     else:
-        nx = int(float(cp["DOMAIN"]["nx"]))
-        ny = int(float(cp["DOMAIN"]["ny"]))
         inc_x = float(cp["DOMAIN"]["inc_x"])
         inc_y = float(cp["DOMAIN"]["inc_y"])
         aux_raw = cp["DOMAIN"]["auxiliary_files_path"]
         aux_dir = Path(
             aux_raw.replace("<domain_type>", cp["DOMAIN"]["domain_type"]).replace("<resolution>", f"{inc_x}_{inc_y}")
+            + aux_suffix
         )
+        cp["DOMAIN"]["auxiliary_files_path"] = str(aux_dir)
 
     cp["EMISSION_INVENTORY_CONFIGURATION"]["cross_table"] = str(cross_table)
 
@@ -446,24 +461,112 @@ def _write_cold_start_csv(base_csv: Path, dst_csv: Path) -> None:
         csv.writer(f, delimiter=";").writerows(selected)
 
 
-def validate_hermes_output(nc_path: Path, expected_nx: int, expected_ny: int, expected_days: int) -> None:
-    """Checks grid dimensions, timestep count, species count, and NaN absence."""
+def validate_hermes_output(
+    nc_path: Path,
+    expected_nx: int,
+    expected_ny: int,
+    expected_steps: int,
+    expected_kemit: int | None = None,
+) -> None:
+    """Checks grid dimensions, timestep count, z-levels, species count, and finite values."""
     with nc.Dataset(nc_path, "r") as ds:
         nx = int(ds.dimensions["west_east"].size)
         ny = int(ds.dimensions["south_north"].size)
         nt = int(ds.dimensions["Time"].size)
+        nz = int(ds.dimensions["emissions_zdim"].size)
         if nx != expected_nx or ny != expected_ny:
             raise ValueError(f"{nc_path}: grid mismatch ({nx}x{ny} != {expected_nx}x{expected_ny})")
-        if nt != expected_days:
-            raise ValueError(f"{nc_path}: Time length {nt} != {expected_days}")
+        if nt != expected_steps:
+            raise ValueError(f"{nc_path}: Time length {nt} != {expected_steps}")
+        if expected_kemit is not None and nz != expected_kemit:
+            raise ValueError(f"{nc_path}: emissions_zdim {nz} != {expected_kemit}")
         e_vars = [v for v in ds.variables if v.startswith("E_")]
         if len(e_vars) < 30:
             raise ValueError(f"{nc_path}: expected >=30 E_* variables, found {len(e_vars)}")
         for chk_var in ("E_CO", "E_NO", "E_SO2"):
             if chk_var not in ds.variables:
                 raise ValueError(f"{nc_path}: missing required species {chk_var}")
-            if np.isnan(ds.variables[chk_var][:]).any():
-                raise ValueError(f"{nc_path}: NaN detected in {chk_var}")
+            arr = np.asarray(ds.variables[chk_var][:])
+            if not np.all(np.isfinite(arr)):
+                raise ValueError(f"{nc_path}: NaN/Inf detected in {chk_var}")
+            if np.any(arr < -1e-12):
+                raise ValueError(f"{nc_path}: negative emissions detected in {chk_var} (min={arr.min()})")
+
+
+def _concat_hermes_netcdfs(part_paths: list[Path], dst_path: Path, start_dt: datetime) -> None:
+    """Concatenate per-day HERMES NetCDFs along UNLIMITED Time with fast zlib=1+shuffle compression."""
+    if not part_paths:
+        raise ValueError("No HERMES output files to concatenate")
+
+    with nc.Dataset(part_paths[0], "r") as src0, nc.Dataset(dst_path, "w", format="NETCDF4") as dst:
+        for attr in src0.ncattrs():
+            dst.setncattr(attr, src0.getncattr(attr))
+        dst.setncattr("START_DATE", start_dt.strftime("%Y-%m-%d_%H:%M:%S"))
+        dst.setncattr("JULYR", np.int32(start_dt.year))
+        dst.setncattr("JULDAY", np.int32(start_dt.strftime("%j")))
+        dst.setncattr("GMT", np.float32(start_dt.hour))
+
+        for dim_name, dim in src0.dimensions.items():
+            dst.createDimension(dim_name, None if dim_name == "Time" else len(dim))
+
+        nx = int(src0.dimensions["west_east"].size)
+        ny = int(src0.dimensions["south_north"].size)
+        nz = int(src0.dimensions["emissions_zdim"].size)
+
+        dst_vars = {}
+        for var_name, src_var in src0.variables.items():
+            is_4d = len(src_var.dimensions) == 4 and src_var.dimensions[0] == "Time"
+            chunks = (1, nz, ny, nx) if is_4d else None
+            fill_val = src_var.getncattr("_FillValue") if "_FillValue" in src_var.ncattrs() else None
+            dv = dst.createVariable(
+                var_name,
+                src_var.dtype,
+                src_var.dimensions,
+                zlib=is_4d,
+                complevel=1 if is_4d else 0,
+                shuffle=is_4d,
+                chunksizes=chunks,
+                fill_value=fill_val,
+            )
+            for attr in src_var.ncattrs():
+                if attr != "_FillValue":
+                    dv.setncattr(attr, src_var.getncattr(attr))
+            dst_vars[var_name] = dv
+            if not src_var.dimensions or src_var.dimensions[0] != "Time":
+                dv[:] = src_var[:]
+
+        t_cursor = 0
+        for p_idx, part in enumerate(part_paths):
+            with nc.Dataset(part, "r") as src:
+                nt_part = int(src.dimensions["Time"].size)
+                for var_name, src_var in src.variables.items():
+                    if src_var.dimensions and src_var.dimensions[0] == "Time":
+                        dst_vars[var_name][t_cursor:t_cursor + nt_part, ...] = src_var[:]
+                t_cursor += nt_part
+
+
+def _resolve_vertical_config(
+    vertical_mode: str,
+    paths: dict[str, Path],
+    repo_root: Path,
+    explicit_cross_table: Path | None,
+) -> tuple[Path, Path | None, int | None, str]:
+    mode = vertical_mode.strip().lower()
+    if mode not in ("surface", "elevated"):
+        raise ValueError(f"Unsupported vertical_mode={vertical_mode!r}; expected 'surface' or 'elevated'")
+    if mode == "surface":
+        base_csv = Path(explicit_cross_table) if explicit_cross_table else (repo_root / "conf" / "EI_configuration_WRF_Chem_2023.csv")
+        return base_csv, None, None, ""
+
+    base_csv = Path(explicit_cross_table) if explicit_cross_table else (
+        repo_root / "conf" / "EI_configuration_WRF_Chem_2023_elevated.csv"
+    )
+    in_vdesc = paths["input_dir"] / "data" / "profiles" / "vertical" / "WRF_50lev_kemit8_vertical_description.csv"
+    repo_vdesc = repo_root / "conf" / "vertical" / "WRF_50lev_kemit8_vertical_description.csv"
+    vdesc = in_vdesc if in_vdesc.is_file() else repo_vdesc
+    if not vdesc.is_file():
+        raise FileNotFoundError(f"Elevated vertical description missing at {in_vdesc} and {repo_vdesc}")
+    return base_csv, vdesc, 8, "_k8"
 
 
 def generate_wrfchemi(
@@ -480,6 +583,10 @@ def generate_wrfchemi(
     gfas_mode: str = "nrt_persist",
     gfas_lookback_days: int = 5,
     work_dir: Path | None = None,
+    timestep_type: str = "daily",
+    hours: int | None = None,
+    vertical_mode: str = "surface",
+    exclude_sectors: list[str] | tuple[str, ...] | None = None,
 ) -> Path:
     repo_root = _repo_root()
     paths = _load_runtime_paths(repo_root, work_dir_override=work_dir)
@@ -487,7 +594,14 @@ def generate_wrfchemi(
     hermes_python = Path(os.environ.get("HERMES_PYTHON") or sys.executable)
     hermes_entry = repo_root / "models" / "hermesv3_gr" / "hermesv3_gr" / "hermes.py"
     base_conf = Path(conf) if conf else (repo_root / "conf" / "hermes_2023.conf")
-    base_csv = Path(cross_table) if cross_table else (repo_root / "conf" / "EI_configuration_WRF_Chem_2023.csv")
+
+    ts_type = timestep_type.strip().lower()
+    if ts_type not in ("daily", "hourly"):
+        raise ValueError(f"Unsupported timestep_type={timestep_type!r}; expected 'daily' or 'hourly'")
+
+    base_csv, vertical_desc_path, expected_kemit, aux_suffix = _resolve_vertical_config(
+        vertical_mode, paths, repo_root, cross_table
+    )
 
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     if end_date is not None:
@@ -499,6 +613,14 @@ def generate_wrfchemi(
         num_days = 1
     if num_days < 1:
         raise ValueError(f"Invalid step count num_days={num_days}")
+
+    if ts_type == "hourly":
+        total_hours = int(hours) if hours is not None else (num_days * 24)
+        if total_hours < 1:
+            raise ValueError(f"Invalid hourly step count hours={total_hours}")
+        expected_steps = total_hours
+    else:
+        expected_steps = num_days
 
     lcc_params = derive_lcc_from_geo_em(Path(geo_em)) if geo_em is not None else None
     if lcc_params is not None:
@@ -522,24 +644,22 @@ def generate_wrfchemi(
     mpirun_bin = str(hermes_python.resolve().parent / "mpirun")
     gfas_raw_dir = paths["data_root"] / "CAMS-GFAS"
     gfas_pp_dir = Path(os.path.realpath(paths["data_path"] / "ecmwf" / "gfas"))
+    excl_set = {s.strip().lower() for s in (exclude_sectors or []) if s.strip()}
 
     with tempfile.TemporaryDirectory(prefix="hermes_cli_") as tmp:
         tmp_dir = Path(tmp)
-        ephemeral_csv = _prepare_cross_table(
-            base_csv,
+        _, aux_dir = _write_run_conf(
+            base_conf,
             tmp_dir,
+            paths,
+            base_csv,
             start_dt,
-            paths["data_path"],
-            gfas_raw_dir,
-            gfas_pp_dir,
-            gfas_mode,
-            gfas_lookback_days,
-            repo_root,
-            hermes_python,
-            sub_env,
-        )
-        run_conf, aux_dir = _write_run_conf(
-            base_conf, tmp_dir, paths, ephemeral_csv, start_dt, num_days, lcc_params
+            1,
+            lcc_params,
+            conf_name="hermes_probe.conf",
+            timestep_type=ts_type,
+            vertical_desc_path=vertical_desc_path,
+            aux_suffix=aux_suffix,
         )
         aux_dir.mkdir(parents=True, exist_ok=True)
         lock_path = aux_dir / ".hermes_aux.lock"
@@ -564,6 +684,9 @@ def generate_wrfchemi(
                     lcc_params,
                     conf_name="hermes_init.conf",
                     out_sub="init_out",
+                    timestep_type=ts_type,
+                    vertical_desc_path=vertical_desc_path,
+                    aux_suffix=aux_suffix,
                 )
                 print(f"[HERMES-CLI] Initializing cold-start auxiliary grid files in {aux_dir} (1 rank)...", flush=True)
                 subprocess.run(
@@ -577,24 +700,124 @@ def generate_wrfchemi(
             else:
                 mpi_prefix = [mpirun_bin, "-np", str(eff_tasks)]
 
-            print(
-                f"[HERMES-CLI] Running HERMESv3 ({eff_tasks} ranks, cluster={eff_cluster}): "
-                f"start={start_date}, days={num_days}, grid={expected_nx}x{expected_ny}, gfas={gfas_mode}",
-                flush=True,
-            )
-            subprocess.run(
-                mpi_prefix + [str(hermes_python), str(hermes_entry), "-c", str(run_conf)],
-                env=sub_env,
-                check=True,
-            )
+            if ts_type == "daily":
+                ephemeral_csv = _prepare_cross_table(
+                    base_csv,
+                    tmp_dir,
+                    start_dt,
+                    paths["data_path"],
+                    gfas_raw_dir,
+                    gfas_pp_dir,
+                    gfas_mode,
+                    gfas_lookback_days,
+                    repo_root,
+                    hermes_python,
+                    sub_env,
+                    exclude_sectors=excl_set,
+                )
+                run_conf, _ = _write_run_conf(
+                    base_conf,
+                    tmp_dir,
+                    paths,
+                    ephemeral_csv,
+                    start_dt,
+                    num_days,
+                    lcc_params,
+                    timestep_type="daily",
+                    vertical_desc_path=vertical_desc_path,
+                    aux_suffix=aux_suffix,
+                )
+                print(
+                    f"[HERMES-CLI] Running HERMESv3 ({eff_tasks} ranks, cluster={eff_cluster}): "
+                    f"start={start_date}, daily_steps={num_days}, grid={expected_nx}x{expected_ny}, "
+                    f"vmode={vertical_mode}, gfas={gfas_mode}",
+                    flush=True,
+                )
+                subprocess.run(
+                    mpi_prefix + [str(hermes_python), str(hermes_entry), "-c", str(run_conf)],
+                    env=sub_env,
+                    check=True,
+                )
+                produced = tmp_dir / "out" / f"HERMESv3_{start_dt.strftime('%Y%m%d')}.nc"
+                if not produced.is_file():
+                    raise FileNotFoundError(f"Expected HERMES output missing at {produced}")
+                merged_local = produced
+            else:
+                # Per-day execution ensures daily CAMS-GLOB-SHIP, monthly OMI-HTAP, and GFAS update every day.
+                part_paths: list[Path] = []
+                remaining = expected_steps
+                day_idx = 0
+                print(
+                    f"[HERMES-CLI] Running HERMESv3 hourly ({eff_tasks} ranks, cluster={eff_cluster}): "
+                    f"start={start_date}, hours={expected_steps}, grid={expected_nx}x{expected_ny}, "
+                    f"vmode={vertical_mode}, gfas={gfas_mode}",
+                    flush=True,
+                )
+                while remaining > 0:
+                    day_dt = start_dt + timedelta(days=day_idx)
+                    day_hours = min(24, remaining)
+                    day_tmp = tmp_dir / f"day_{day_idx:02d}"
+                    day_tmp.mkdir(parents=True, exist_ok=True)
+                    ephemeral_csv = _prepare_cross_table(
+                        base_csv,
+                        day_tmp,
+                        day_dt,
+                        paths["data_path"],
+                        gfas_raw_dir,
+                        gfas_pp_dir,
+                        gfas_mode,
+                        gfas_lookback_days,
+                        repo_root,
+                        hermes_python,
+                        sub_env,
+                        exclude_sectors=excl_set,
+                    )
+                    run_conf, _ = _write_run_conf(
+                        base_conf,
+                        day_tmp,
+                        paths,
+                        ephemeral_csv,
+                        day_dt,
+                        day_hours,
+                        lcc_params,
+                        conf_name=f"hermes_day_{day_idx:02d}.conf",
+                        out_sub="out",
+                        timestep_type="hourly",
+                        vertical_desc_path=vertical_desc_path,
+                        aux_suffix=aux_suffix,
+                    )
+                    print(
+                        f"[HERMES-CLI]  - Day chunk {day_dt.strftime('%Y-%m-%d')} ({day_hours}h)...",
+                        flush=True,
+                    )
+                    subprocess.run(
+                        mpi_prefix + [str(hermes_python), str(hermes_entry), "-c", str(run_conf)],
+                        env=sub_env,
+                        check=True,
+                    )
+                    day_out = day_tmp / "out" / f"HERMESv3_{day_dt.strftime('%Y%m%d%H')}.nc"
+                    if not day_out.is_file():
+                        nc_candidates = sorted((day_tmp / "out").glob("HERMESv3_*.nc"))
+                        if len(nc_candidates) == 1:
+                            day_out = nc_candidates[0]
+                    if not day_out.is_file():
+                        raise FileNotFoundError(f"Expected HERMES hourly chunk missing at {day_out}")
+                    part_paths.append(day_out)
+                    remaining -= day_hours
+                    day_idx += 1
 
-            produced = tmp_dir / "out" / f"HERMESv3_{start_dt.strftime('%Y%m%d')}.nc"
-            if not produced.is_file():
-                raise FileNotFoundError(f"Expected HERMES output missing at {produced}")
+                merged_local = tmp_dir / "HERMESv3_hourly_merged.nc"
+                _concat_hermes_netcdfs(part_paths, merged_local, start_dt)
 
-            validate_hermes_output(produced, expected_nx, expected_ny, num_days)
+            validate_hermes_output(
+                merged_local,
+                expected_nx,
+                expected_ny,
+                expected_steps,
+                expected_kemit=expected_kemit,
+            )
             tmp_dest = target_out.with_suffix(".nc.tmp")
-            shutil.copy2(produced, tmp_dest)
+            shutil.copy2(merged_local, tmp_dest)
             os.replace(tmp_dest, target_out)
             print(f"[HERMES-CLI] Verified and wrote {target_out}", flush=True)
     return target_out
@@ -603,8 +826,12 @@ def generate_wrfchemi(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate domain-aligned WRF-Chem emissions via HERMESv3_GR.")
     parser.add_argument("--start-date", required=True, help="Start date YYYY-MM-DD")
-    parser.add_argument("--days", type=int, default=None, help="Number of daily timesteps")
+    parser.add_argument("--days", type=int, default=None, help="Number of days")
     parser.add_argument("--end-date", default=None, help="Inclusive end date YYYY-MM-DD (alternative to --days)")
+    parser.add_argument("--timestep-type", choices=["daily", "hourly"], default="daily", help="Output temporal cadence")
+    parser.add_argument("--hours", type=int, default=None, help="Exact number of hourly frames when --timestep-type hourly")
+    parser.add_argument("--vertical-mode", choices=["surface", "elevated"], default="surface", help="1-layer surface vs 8-layer elevated stack distribution")
+    parser.add_argument("--exclude-sectors", default="", help="Comma-separated sectors to deactivate (e.g., tro,transport)")
     parser.add_argument("--geo-em", type=Path, default=None, help="WRF geo_em.d0X.nc path for automatic LCC derivation")
     parser.add_argument("--conf", type=Path, default=None, help="Base HERMES .conf file")
     parser.add_argument("--cross-table", type=Path, default=None, help="Inventory cross-table CSV")
@@ -617,6 +844,7 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, default=None, help="HERMES work dir root override")
     args = parser.parse_args()
 
+    excl = [s.strip() for s in args.exclude_sectors.split(",") if s.strip()]
     generate_wrfchemi(
         start_date=args.start_date,
         days=args.days,
@@ -631,6 +859,10 @@ def main() -> None:
         gfas_mode=args.gfas_mode,
         gfas_lookback_days=args.gfas_lookback_days,
         work_dir=args.work_dir,
+        timestep_type=args.timestep_type,
+        hours=args.hours,
+        vertical_mode=args.vertical_mode,
+        exclude_sectors=excl,
     )
 
 
