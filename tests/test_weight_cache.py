@@ -273,6 +273,93 @@ class WeightCacheTests(unittest.TestCase):
             self.assertTrue(np.array_equal(c_c[oc], c_r[or_]))
             self.assertLess(np.max(np.abs(s_c[oc] - s_r[or_])), 1e-14)
 
+    def test_build_isolated_mpi_env_overrides_poisoned_conda_and_esmfmkfile(self):
+        from generate_wrfchemi import build_isolated_mpi_env
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            hermes_env = tpath / "py311_hermes"
+            (hermes_env / "bin").mkdir(parents=True)
+            (hermes_env / "lib").mkdir(parents=True)
+            (hermes_env / "share" / "proj").mkdir(parents=True)
+            (hermes_env / "share" / "gdal").mkdir(parents=True)
+            (hermes_env / "share" / "udunits").mkdir(parents=True)
+            hermes_py = hermes_env / "bin" / "python"
+            hermes_py.write_text("", encoding="utf-8")
+            hermes_esmf = hermes_env / "lib" / "esmf.mk"
+            hermes_esmf.write_text("# mock esmf.mk\n", encoding="utf-8")
+            (hermes_env / "share" / "udunits" / "udunits2.xml").write_text("<unit-system/>", encoding="utf-8")
+
+            poisoned_env = {
+                "PATH": "/opt/intel/oneapi/mpi/bin:/usr/bin",
+                "LD_LIBRARY_PATH": "/opt/intel/oneapi/mpi/lib:/usr/lib",
+                "I_MPI_PMI_LIBRARY": "/usr/lib64/libpmi.so",
+                "_CONDA_SET_ESMFMKFILE": "1",
+                "CONDA_PREFIX": "/tmp/fake_py312",
+                "CONDA_PREFIX_1": "/tmp/fake_base",
+                "CONDA_PROMPT_MODIFIER": "(py312) ",
+                "ESMFMKFILE": "/tmp/fake_py312/lib/esmf.mk",
+                "PROJ_DATA": "/tmp/fake_py312/share/proj",
+                "PROJ_LIB": "/tmp/fake_py312/share/proj",
+                "GDAL_DATA": "/tmp/fake_py312/share/gdal",
+                "GDAL_DRIVER_PATH": "/tmp/fake_py312/lib/gdalplugins",
+                "UDUNITS2_XML_PATH": "/tmp/fake_py312/share/udunits/udunits2.xml",
+            }
+            with patch.dict(os.environ, poisoned_env, clear=True):
+                env = build_isolated_mpi_env(hermes_py, tpath / "repo")
+
+            self.assertEqual(env["ESMFMKFILE"], str(hermes_esmf.resolve()))
+            self.assertEqual(env["CONDA_PREFIX"], str(hermes_env.resolve()))
+            self.assertEqual(env["CONDA_DEFAULT_ENV"], "py311_hermes")
+            self.assertEqual(env["PROJ_DATA"], str((hermes_env / "share" / "proj").resolve()))
+            self.assertEqual(env["PROJ_LIB"], str((hermes_env / "share" / "proj").resolve()))
+            self.assertEqual(env["GDAL_DATA"], str((hermes_env / "share" / "gdal").resolve()))
+            self.assertEqual(
+                env["UDUNITS2_XML_PATH"],
+                str((hermes_env / "share" / "udunits" / "udunits2.xml").resolve()),
+            )
+            self.assertNotIn("I_MPI_PMI_LIBRARY", env)
+            self.assertNotIn("_CONDA_SET_ESMFMKFILE", env)
+            self.assertNotIn("CONDA_PREFIX_1", env)
+            self.assertNotIn("CONDA_PROMPT_MODIFIER", env)
+            self.assertNotIn("GDAL_DRIVER_PATH", env)
+
+    def test_read_weight_matrix_rejects_poisoned_row_sum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            src_nc = tpath / "src.nc"
+            dst_coords = tpath / "dst.nc"
+            wm_bad = tpath / "Weight_Matrix_bad.nc"
+            wm_ok = tpath / "Weight_Matrix_ok.nc"
+
+            _write_regular_nc(src_nc, -90, 90, 4, -180, 180, 4, var_name="bc")
+            _write_regular_nc(dst_coords, -30, 30, 2, -40, 40, 2, var_name="var_aux")
+
+            # Poisoned matrix: row_sum == 4.0 (4x duplicated weights)
+            with nc.Dataset(wm_bad, "w") as wds:
+                wds.createDimension("n_s", 4)
+                wds.createVariable("row", "i4", ("n_s",))[:] = [1, 1, 1, 1]
+                wds.createVariable("col", "i4", ("n_s",))[:] = [1, 2, 3, 4]
+                wds.createVariable("S", "f8", ("n_s",))[:] = [1.0, 1.0, 1.0, 1.0]
+
+            with nc.Dataset(wm_ok, "w") as wds:
+                wds.createDimension("n_s", 2)
+                wds.createVariable("row", "i4", ("n_s",))[:] = [1, 2]
+                wds.createVariable("col", "i4", ("n_s",))[:] = [1, 2]
+                wds.createVariable("S", "f8", ("n_s",))[:] = [0.6, 0.4]
+
+            grid = _DummyGrid(dst_coords, 2, 2, size=1, rank=0)
+            rg = ConservativeRegrid.__new__(ConservativeRegrid)
+            rg.grid = grid
+
+            rg.weight_matrix_file = str(wm_bad)
+            with self.assertRaises(ValueError):
+                rg.read_weight_matrix()
+
+            rg.weight_matrix_file = str(wm_ok)
+            weights = rg.read_weight_matrix()
+            self.assertEqual(len(weights["S"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

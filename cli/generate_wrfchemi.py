@@ -262,8 +262,22 @@ def derive_lcc_from_geo_em(geo_em_path: Path) -> dict[str, float | int | str]:
 
 
 def build_isolated_mpi_env(hermes_python: Path, repo_root: Path) -> dict[str, str]:
-    """Constructs a subprocess environment isolated from Intel oneAPI MPI runtime variables."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("I_MPI_")}
+    """Constructs a subprocess environment isolated from Intel oneAPI MPI and parent conda env vars."""
+    _leaked_exact = {
+        "CONDA_PREFIX_1",
+        "CONDA_PROMPT_MODIFIER",
+        "ESMFMKFILE",
+        "PROJ_DATA",
+        "PROJ_LIB",
+        "GDAL_DATA",
+        "GDAL_DRIVER_PATH",
+        "UDUNITS2_XML_PATH",
+    }
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("I_MPI_") and not k.startswith("_CONDA_SET_") and k not in _leaked_exact
+    }
     hermes_env_dir = hermes_python.resolve().parent.parent
     hermes_bin = str(hermes_env_dir / "bin")
     hermes_lib = str(hermes_env_dir / "lib")
@@ -271,6 +285,22 @@ def build_isolated_mpi_env(hermes_python: Path, repo_root: Path) -> dict[str, st
     def _clean_path(raw: str, prepend: str) -> str:
         parts = [p for p in raw.split(os.pathsep) if p and "oneapi" not in p.lower() and p != prepend]
         return os.pathsep.join([prepend] + parts)
+
+    env["CONDA_PREFIX"] = str(hermes_env_dir)
+    env["CONDA_DEFAULT_ENV"] = hermes_env_dir.name
+    esmf_mk = hermes_env_dir / "lib" / "esmf.mk"
+    if esmf_mk.is_file():
+        env["ESMFMKFILE"] = str(esmf_mk)
+    proj_dir = hermes_env_dir / "share" / "proj"
+    if proj_dir.is_dir():
+        env["PROJ_DATA"] = str(proj_dir)
+        env["PROJ_LIB"] = str(proj_dir)
+    gdal_dir = hermes_env_dir / "share" / "gdal"
+    if gdal_dir.is_dir():
+        env["GDAL_DATA"] = str(gdal_dir)
+    udunits_xml = hermes_env_dir / "share" / "udunits" / "udunits2.xml"
+    if udunits_xml.is_file():
+        env["UDUNITS2_XML_PATH"] = str(udunits_xml)
 
     env["PATH"] = _clean_path(env.get("PATH", ""), hermes_bin)
     env["LD_LIBRARY_PATH"] = _clean_path(env.get("LD_LIBRARY_PATH", ""), hermes_lib)
