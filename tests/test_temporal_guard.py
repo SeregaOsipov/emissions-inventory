@@ -119,23 +119,23 @@ class TemporalGuardTests(unittest.TestCase):
             for inv in ("caseiro", "EDGARv81_AP", "CAMS-GLOB-SHIP_v32"):
                 (aux_warm / f"Weight_Matrix_{inv}_4.nc").touch()
 
-            # 80 GiB available, cold -> usable=68 -> 68//18 = 3 ranks max (clamped from 6); warm auto -> 68//(3*4)=5
+            # 80 GiB available, cold -> usable=68 -> 68//4.5 = 15 >= 6 -> stays 6 ranks; warm auto -> 68//(6*4)=2
             with patch("generate_wrfchemi.get_available_memory_gb", return_value=80.0), patch("os.cpu_count", return_value=48):
                 t, w, info = resolve_memory_aware_concurrency(6, "auto", aux_cold, expected_nx=450)
                 self.assertTrue(info["cold"])
-                self.assertEqual(t, 3)
-                self.assertEqual(w, 5)  # 68 // (3*4) = 5
+                self.assertEqual(t, 6)
+                self.assertEqual(w, 2)  # 68 // (6*4) = 2
 
                 t_w, w_w, info_w = resolve_memory_aware_concurrency(4, "auto", aux_warm, expected_nx=450)
                 self.assertFalse(info_w["cold"])
                 self.assertEqual(t_w, 4)
                 self.assertEqual(w_w, 4)  # min(68//16=4, 24//4=6) = 4
 
-            # 32 GiB host, cold -> usable=20 -> 20//18 = 1 rank max (clamped from 6); warm auto -> 20//4 = 5
+            # 32 GiB host, cold -> usable=20 -> 20//4.5 = 4 ranks max (clamped from 6); warm auto -> 20//(4*4)=1
             with patch("generate_wrfchemi.get_available_memory_gb", return_value=32.0), patch("os.cpu_count", return_value=24):
                 t_32, w_32, info_32 = resolve_memory_aware_concurrency(6, "auto", aux_cold, expected_nx=450)
-                self.assertEqual(t_32, 1)
-                self.assertEqual(w_32, 5)
+                self.assertEqual(t_32, 4)
+                self.assertEqual(w_32, 1)
 
             # 16 GiB host, cold -> usable=4 -> clamped to 1 rank, 1 worker
             with patch("generate_wrfchemi.get_available_memory_gb", return_value=16.0), patch("os.cpu_count", return_value=8):

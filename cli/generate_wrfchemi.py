@@ -96,10 +96,33 @@ def get_available_memory_gb() -> float:
         return 64.0
 
 
+def _shared_weight_cache_has_matrices(aux_dir: Path) -> bool:
+    """Return True if the shared geometry-keyed weight cache already holds matrices for `aux_dir`."""
+    coords_nc = aux_dir / "temporal_coords.nc"
+    if not coords_nc.is_file():
+        return False
+    try:
+        models_root = Path(__file__).resolve().parent.parent / "models" / "hermesv3_gr"
+        if str(models_root) not in sys.path:
+            sys.path.insert(0, str(models_root))
+        from hermesv3_gr.modules.regrid.regrid_conservative import (
+            compute_grid_fingerprint,
+            resolve_weight_cache_root,
+        )
+
+        dst_hash = compute_grid_fingerprint(str(coords_nc), is_sphere=False)
+        cache_dir = Path(resolve_weight_cache_root(str(aux_dir))) / dst_hash
+        return cache_dir.is_dir() and len(list(cache_dir.glob("Weight_Matrix_*.nc"))) >= 3
+    except Exception:
+        return False
+
+
 def has_cold_weight_matrices(aux_dir: Path, ntasks: int) -> bool:
-    """Return True if domain ESMF Weight_Matrix_<inv>_<ntasks>.nc files still need building."""
+    """Return True if domain ESMF Weight_Matrix files still need building (shared or legacy)."""
     if not aux_dir.is_dir():
         return True
+    if _shared_weight_cache_has_matrices(aux_dir):
+        return False
     caseiro_mat = aux_dir / f"Weight_Matrix_caseiro_{ntasks}.nc"
     mats = list(aux_dir.glob(f"Weight_Matrix_*_{ntasks}.nc"))
     return (not caseiro_mat.is_file()) or (len(mats) < 3)
@@ -112,13 +135,13 @@ def resolve_memory_aware_concurrency(
     expected_nx: int,
     *,
     mem_reserve_gb: float = 12.0,
-    cold_rank_gb: float = 18.0,
+    cold_rank_gb: float = 4.5,
     warm_rank_gb: float = 4.0,
 ) -> tuple[int, int, dict[str, float | int | bool]]:
     """
     Clamp MPI rank count (`ntasks`) and concurrent day chunks (`day_workers`) using
-    live `MemAvailable` so cold `ESMF.Regrid` (`~18 GiB/rank`) and warm runs (`~4 GiB/rank`)
-    cannot push the host into OOM when co-existing with other model simulations.
+    live `MemAvailable` so bbox-cropped cold `ESMF.Regrid` (`~4.5 GiB/rank`) and warm runs
+    (`~4 GiB/rank`) cannot push the host into OOM when co-existing with other model simulations.
     """
     avail_gb = get_available_memory_gb()
     usable_gb = max(4.0, avail_gb - float(mem_reserve_gb))
