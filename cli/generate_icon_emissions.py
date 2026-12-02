@@ -58,6 +58,75 @@ ICON_SPECIES_VARS: dict[str, str] = {
 }
 _ACTIVE_POSITIVE_SPECIES = ("SO2", "NO2", "CO", "CO2", "CH4")
 
+ICON_CB05_SPECIES_VARS: dict[str, str] = {
+    "SO2": "emi_so2",
+    "NO": "emi_no",
+    "NO2": "emi_nox",
+    "CO": "emi_co",
+    "CO2": "emi_co2",
+    "CH4": "emi_ch4",
+    "NH3": "emi_nh3",
+    "DMS": "emi_dms",
+    "HCHO": "emi_hcho",
+    "CH3CHO": "emi_ch3cho",
+    "C2H4": "emi_c2h4",
+    "C2H6": "emi_c2h6",
+    "C3H6": "emi_c3h6",
+    "C3H8": "emi_c3h8",
+    "C5H8": "emi_c5h8",
+    "LTERP": "emi_lterp",
+    "OLE": "emi_ole",
+    "PAR": "emi_par",
+    "CH3COCH3": "emi_ch3coch3",
+    "CH3OH": "emi_ch3oh",
+    "C2H5OH": "emi_c2h5oh",
+    "HCOOH": "emi_hcooh",
+    "BC": "emi_bc",
+    "OC": "emi_oc",
+    "SO4": "emi_so4",
+    "PM25": "emi_pm25",
+    "PM10": "emi_pm10",
+}
+_CB05_ACTIVE_POSITIVE_SPECIES = (
+    "SO2",
+    "NO",
+    "NO2",
+    "CO",
+    "CO2",
+    "CH4",
+    "HCHO",
+    "PAR",
+    "OLE",
+    "C2H4",
+    "C2H6",
+    "C3H6",
+    "C3H8",
+)
+
+
+def _resolve_mechanism_spec(
+    mechanism: str,
+) -> tuple[dict[str, str], tuple[str, ...], str, str, str]:
+    """Return `(species_vars, active_positive, conf_name, csv_name, speciation_name)` for `mechanism`."""
+    mech = str(mechanism or "tracer").strip().lower()
+    if mech == "tracer":
+        return (
+            ICON_SPECIES_VARS,
+            _ACTIVE_POSITIVE_SPECIES,
+            "hermes_ICON_ART_2023.conf",
+            "EI_configuration_ICON_ART_2023.csv",
+            "Speciation_profile_ICON_ART.csv",
+        )
+    if mech == "cb05":
+        return (
+            ICON_CB05_SPECIES_VARS,
+            _CB05_ACTIVE_POSITIVE_SPECIES,
+            "hermes_ICON_ART_CB05_2023.conf",
+            "EI_configuration_ICON_ART_CB05_2023.csv",
+            "Speciation_profile_ICON_ART_CB05.csv",
+        )
+    raise ValueError(f"Unsupported ICON emissions mechanism {mechanism!r}; expected 'tracer' or 'cb05'.")
+
 
 def _wrap_lon_deg(lon_deg: np.ndarray) -> np.ndarray:
     return ((lon_deg + 180.0) % 360.0) - 180.0
@@ -136,14 +205,15 @@ def _write_icon_hermes_conf(
     *,
     conf_name: str = "hermes_icon.conf",
     first_time: bool = False,
+    speciation_filename: str = "Speciation_profile_ICON_ART.csv",
 ) -> Path:
     cp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
     cp.optionxform = str
     cp.read(base_conf, encoding="utf-8")
 
-    speciation_path = repo_root / "data" / "profiles" / "speciation" / "Speciation_profile_ICON_ART.csv"
+    speciation_path = repo_root / "data" / "profiles" / "speciation" / speciation_filename
     if not speciation_path.is_file():
-        speciation_path = paths["input_dir"] / "data" / "profiles" / "speciation" / "Speciation_profile_ICON_ART.csv"
+        speciation_path = paths["input_dir"] / "data" / "profiles" / "speciation" / speciation_filename
 
     (out_dir / "logs").mkdir(parents=True, exist_ok=True)
     cp["GENERAL"]["input_dir"] = str(paths["input_dir"])
@@ -193,8 +263,11 @@ def _create_bracket_symlinks(
     inventory_tag: str,
     start_dt: datetime,
     end_dt: datetime,
+    *,
+    species_map: dict[str, str] | None = None,
 ) -> int:
     """Create ICON-ART boundary/bracket symlinks around `[start_dt, end_dt]`."""
+    target_species = species_map or ICON_SPECIES_VARS
     pre_brackets = [
         datetime(2020, 1, 1, 0, 0),
         start_dt - timedelta(hours=3),
@@ -207,7 +280,7 @@ def _create_bracket_symlinks(
     ]
 
     created = 0
-    for species in ICON_SPECIES_VARS:
+    for species in target_species:
         sub = out_dir / "emissions" / species / "ANT" / inventory_tag / f"{res_str}_{cart_suffix}"
         start_anchor = sub / f"ART_ANT_icon{res_str}-grid-{start_dt.strftime('%Y-%m-%d-%H')}_{cart_suffix}.nc"
         end_anchor = sub / f"ART_ANT_icon{res_str}-grid-{end_dt.strftime('%Y-%m-%d-%H')}_{cart_suffix}.nc"
@@ -239,8 +312,12 @@ def validate_icon_emissions(
     manifest_paths: list[Path],
     *,
     max_rel_diff: float = 0.005,
+    species_map: dict[str, str] | None = None,
+    active_positive_species: tuple[str, ...] | None = None,
 ) -> dict[str, dict]:
     """Validate hourly + bracket files, NetCDF schema, finite fluxes, and mass conservation."""
+    target_species = species_map or ICON_SPECIES_VARS
+    positive_req = set(active_positive_species or _ACTIVE_POSITIVE_SPECIES)
     n_frames = hours + 1
     end_dt = start_dt + timedelta(hours=hours)
     sample_dts = sorted({start_dt, start_dt + timedelta(hours=hours // 2), end_dt})
@@ -253,7 +330,7 @@ def validate_icon_emissions(
         datetime(2030, 12, 31, 0, 0),
     ]
 
-    for species, varname in ICON_SPECIES_VARS.items():
+    for species, varname in target_species.items():
         sub = out_dir / "emissions" / species / "ANT" / inventory_tag / f"{res_str}_{cart_suffix}"
         for h in range(n_frames):
             dt = start_dt + timedelta(hours=h)
@@ -282,12 +359,12 @@ def validate_icon_emissions(
                     raise ValueError(f"{spath}: non-finite values in {varname}")
                 if np.any(arr < -1e-20):
                     raise ValueError(f"{spath}: negative emission values in {varname} (min={arr.min()})")
-                if species in _ACTIVE_POSITIVE_SPECIES and float(arr.max()) <= 0.0:
+                if species in positive_req and float(arr.max()) <= 0.0:
                     raise ValueError(f"{spath}: active species {species} ({varname}) is all zeros")
 
     # Aggregate mass conservation across day manifests
     totals: dict[str, dict[str, float]] = {
-        v: {"reg": 0.0, "icon": 0.0} for v in ICON_SPECIES_VARS.values()
+        v: {"reg": 0.0, "icon": 0.0} for v in target_species.values()
     }
     for mp in manifest_paths:
         with open(mp, "r", encoding="utf-8") as f:
@@ -327,6 +404,7 @@ def generate_icon_emissions(
     cross_table: Path | None = None,
     work_dir: Path | None = None,
     day_workers: int | str = 1,
+    mechanism: str = "tracer",
 ) -> dict[str, dict]:
     """Generate hourly ICON-ART HERMESv3_GR emissions for one or more unstructured ICON domains."""
     if not domains:
@@ -334,13 +412,16 @@ def generate_icon_emissions(
     if hours < 1:
         raise ValueError(f"Invalid hours={hours}; must be >= 1.")
 
+    species_vars, positive_species, default_conf_name, default_csv_name, spec_filename = (
+        _resolve_mechanism_spec(mechanism)
+    )
     repo_root = _repo_root()
     paths = _load_runtime_paths(repo_root, work_dir_override=work_dir)
     runtime_cfg = _load_runtime_config(repo_root)
     hermes_python = Path(os.environ.get("HERMES_PYTHON") or sys.executable)
     hermes_entry = repo_root / "models" / "hermesv3_gr" / "hermesv3_gr" / "hermes.py"
-    base_conf = Path(conf) if conf else (repo_root / "conf" / "hermes_ICON_ART_2023.conf")
-    base_csv = Path(cross_table) if cross_table else (repo_root / "conf" / "EI_configuration_ICON_ART_2023.csv")
+    base_conf = Path(conf) if conf else (repo_root / "conf" / default_conf_name)
+    base_csv = Path(cross_table) if cross_table else (repo_root / "conf" / default_csv_name)
 
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     end_dt = start_dt + timedelta(hours=hours)
@@ -405,6 +486,7 @@ def generate_icon_emissions(
                         aux_dir,
                         conf_name="hermes_init.conf",
                         first_time=True,
+                        speciation_filename=spec_filename,
                     )
                     print(f"[HERMES-ICON] Cold-start auxiliary init in {aux_dir} (1 rank)...", flush=True)
                     subprocess.run(
@@ -467,6 +549,7 @@ def generate_icon_emissions(
                         aux_dir,
                         conf_name=f"hermes_day_{d_idx:03d}.conf",
                         first_time=False,
+                        speciation_filename=spec_filename,
                     )
                     mpath = out_dir / f"hermes_manifest_{res_str}_{c_dt.strftime('%Y%m%d%H')}.json"
                     prepared_jobs.append((d_idx, c_dt, d_hours, run_conf, mpath))
@@ -505,7 +588,8 @@ def generate_icon_emissions(
                             manifest_paths.append(_run_icon_day(job))
 
         symlinks_created = _create_bracket_symlinks(
-            out_dir, res_str, cart_suffix, inventory_tag, start_dt, end_dt
+            out_dir, res_str, cart_suffix, inventory_tag, start_dt, end_dt,
+            species_map=species_vars,
         )
         species_summary = validate_icon_emissions(
             out_dir,
@@ -517,12 +601,15 @@ def generate_icon_emissions(
             str(reg_params["uuid"]),
             int(reg_params["n_cells"]),
             manifest_paths,
+            species_map=species_vars,
+            active_positive_species=positive_species,
         )
         # Consolidate per-day manifests into a single domain summary file
         consolidated = out_dir / f"hermes_emissions_manifest_{res_str}.json"
         with open(consolidated, "w", encoding="utf-8") as cf:
             json.dump(
                 {
+                    "mechanism": str(mechanism).strip().lower(),
                     "start_date": start_dt.strftime("%Y-%m-%d %H:%M:%S"),
                     "hours": hours,
                     "frames": total_frames,
@@ -578,6 +665,12 @@ def main() -> None:
     parser.add_argument("--conf", type=Path, default=None, help="Base HERMES ICON .conf file")
     parser.add_argument("--cross-table", type=Path, default=None, help="ICON EI configuration CSV")
     parser.add_argument("--work-dir", type=Path, default=None, help="HERMES work dir root override")
+    parser.add_argument(
+        "--mechanism",
+        choices=["tracer", "cb05"],
+        default="tracer",
+        help="ICON-ART chemical emission mechanism ('tracer'=11 species, 'cb05'=27 species)",
+    )
     args = parser.parse_args()
 
     domains = [parse_domain_spec(s) for s in args.domains]
@@ -598,6 +691,7 @@ def main() -> None:
         cross_table=args.cross_table,
         work_dir=args.work_dir,
         day_workers=args.day_workers,
+        mechanism=args.mechanism,
     )
 
 
