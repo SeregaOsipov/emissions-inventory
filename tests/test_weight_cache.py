@@ -360,6 +360,56 @@ class WeightCacheTests(unittest.TestCase):
             weights = rg.read_weight_matrix()
             self.assertEqual(len(weights["S"]), 2)
 
+    def test_sync_wrfchemi_geo_attributes_and_validate_mminlu_cen_lat(self):
+        from generate_wrfchemi import sync_wrfchemi_geo_attributes, validate_hermes_output
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            geo_nc = tpath / "geo_em.d01.nc"
+            chemi_nc = tpath / "wrfchemi_d01"
+            with nc.Dataset(geo_nc, "w") as gds:
+                gds.createDimension("west_east", 4)
+                gds.createDimension("south_north", 3)
+                gds.MMINLU = "MODIFIED_IGBP_MODIS_NOAH"
+                gds.NUM_LAND_CAT = np.int32(21)
+                gds.CEN_LAT = np.float32(27.670593)
+                gds.CEN_LON = np.float32(50.762512)
+                gds.ISWATER = np.int32(17)
+                gds.ISURBAN = np.int32(13)
+
+            with nc.Dataset(chemi_nc, "w") as cds:
+                cds.createDimension("Time", 1)
+                cds.createDimension("west_east", 4)
+                cds.createDimension("south_north", 3)
+                cds.createDimension("emissions_zdim", 1)
+                cds.MMINLU = "USGS"
+                cds.NUM_LAND_CAT = np.int32(24)
+                cds.CEN_LAT = np.float32(-2.840012)
+                cds.CEN_LON = np.float32(-79.16)
+                for i in range(30):
+                    name = ["E_CO", "E_NO", "E_SO2"][i] if i < 3 else f"E_SP{i}"
+                    cds.createVariable(name, "f4", ("Time", "emissions_zdim", "south_north", "west_east"))[:] = 0.1
+
+            with self.assertRaises(ValueError):
+                validate_hermes_output(chemi_nc, 4, 3, 1, expected_kemit=1, expected_mminlu="MODIFIED_IGBP_MODIS_NOAH")
+            with self.assertRaises(ValueError):
+                validate_hermes_output(chemi_nc, 4, 3, 1, expected_kemit=1, expected_cen_lat=27.670593)
+
+            sync_wrfchemi_geo_attributes(chemi_nc, geo_nc)
+            validate_hermes_output(
+                chemi_nc,
+                4,
+                3,
+                1,
+                expected_kemit=1,
+                expected_mminlu="MODIFIED_IGBP_MODIS_NOAH",
+                expected_cen_lat=27.670593,
+            )
+            with nc.Dataset(chemi_nc, "r") as cds:
+                self.assertEqual(str(cds.MMINLU), "MODIFIED_IGBP_MODIS_NOAH")
+                self.assertEqual(int(cds.NUM_LAND_CAT), 21)
+                self.assertAlmostEqual(float(cds.CEN_LAT), 27.670593, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

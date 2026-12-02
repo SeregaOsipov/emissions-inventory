@@ -519,6 +519,96 @@ def _read_hermes_conf(conf_path: Path) -> configparser.ConfigParser:
     return cp
 
 
+_GEO_GLOBAL_ATTR_KEYS: tuple[str, ...] = (
+    "MMINLU",
+    "NUM_LAND_CAT",
+    "ISWATER",
+    "ISLAKE",
+    "ISICE",
+    "ISURBAN",
+    "ISOILWATER",
+    "CEN_LAT",
+    "CEN_LON",
+    "TRUELAT1",
+    "TRUELAT2",
+    "MOAD_CEN_LAT",
+    "STAND_LON",
+    "POLE_LAT",
+    "POLE_LON",
+    "MAP_PROJ",
+    "DX",
+    "DY",
+    "GRID_ID",
+    "PARENT_ID",
+    "I_PARENT_START",
+    "J_PARENT_START",
+    "PARENT_GRID_RATIO",
+)
+
+
+def _extract_geo_global_attributes(geo_em_path: Path) -> dict[str, object]:
+    """Read domain/landuse global attributes from a WRF geo_em NetCDF preserving types."""
+    attrs: dict[str, object] = {}
+    with nc.Dataset(geo_em_path, "r") as ds:
+        for key in _GEO_GLOBAL_ATTR_KEYS:
+            if key not in ds.ncattrs():
+                continue
+            val = ds.getncattr(key)
+            if key == "MMINLU":
+                attrs[key] = str(val).strip()
+            elif isinstance(val, (np.floating, float)):
+                attrs[key] = np.float32(val)
+            elif isinstance(val, (np.integer, int)):
+                attrs[key] = np.int32(val)
+            else:
+                attrs[key] = val
+    return attrs
+
+
+def _write_geo_global_attributes_csv(
+    geo_em_path: Path,
+    base_csv: Path | None,
+    dst_csv: Path,
+) -> Path:
+    """Create a domain-specific HERMES global_attributes.csv overridden with geo_em attributes."""
+    geo_attrs = _extract_geo_global_attributes(geo_em_path)
+    rows: list[list[str]] = []
+    seen: set[str] = set()
+    if base_csv is not None and base_csv.is_file():
+        with open(base_csv, "r", encoding="utf-8", newline="") as f:
+            reader = list(csv.reader(f))
+        if reader:
+            rows.append(reader[0])
+            for r in reader[1:]:
+                if not r:
+                    continue
+                k = r[0].strip()
+                seen.add(k)
+                if k in geo_attrs:
+                    rows.append([k, str(geo_attrs[k])])
+                else:
+                    rows.append(r)
+    if not rows:
+        rows.append(["attribute", "value"])
+    for k, v in geo_attrs.items():
+        if k not in seen:
+            rows.append([k, str(v)])
+    dst_csv.parent.mkdir(parents=True, exist_ok=True)
+    with open(dst_csv, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerows(rows)
+    return dst_csv
+
+
+def sync_wrfchemi_geo_attributes(nc_path: Path, geo_em_path: Path) -> None:
+    """Overwrite WRF-Chem global domain/landuse attributes in nc_path from geo_em_path."""
+    geo_attrs = _extract_geo_global_attributes(geo_em_path)
+    if not geo_attrs:
+        return
+    with nc.Dataset(nc_path, "r+") as ds:
+        for k, v in geo_attrs.items():
+            ds.setncattr(k, v)
+
+
 def _write_run_conf(
     base_conf: Path,
     tmp_dir: Path,
@@ -532,6 +622,7 @@ def _write_run_conf(
     timestep_type: str = "daily",
     vertical_desc_path: Path | None = None,
     aux_suffix: str = "",
+    output_attributes_path: Path | None = None,
 ) -> tuple[Path, Path]:
     cp = _read_hermes_conf(base_conf)
 
@@ -541,6 +632,8 @@ def _write_run_conf(
     cp["GENERAL"]["input_dir"] = str(paths["input_dir"])
     cp["GENERAL"]["data_path"] = str(paths["data_path"])
     cp["GENERAL"]["output_dir"] = str(out_dir)
+    if output_attributes_path is not None:
+        cp["GENERAL"]["output_attributes"] = str(output_attributes_path)
     cp["GENERAL"]["output_name"] = "HERMESv3_<date>.nc"
     cp["GENERAL"]["start_date"] = start_dt.strftime("%Y/%m/%d %H:%M:%S")
     if "end_date" in cp["GENERAL"]:
@@ -612,8 +705,10 @@ def validate_hermes_output(
     expected_ny: int,
     expected_steps: int,
     expected_kemit: int | None = None,
+    expected_mminlu: str | None = None,
+    expected_cen_lat: float | None = None,
 ) -> None:
-    """Checks grid dimensions, timestep count, z-levels, species count, and finite values."""
+    """Checks grid dimensions, timestep count, z-levels, geo_em metadata, species count, and finite values."""
     with nc.Dataset(nc_path, "r") as ds:
         nx = int(ds.dimensions["west_east"].size)
         ny = int(ds.dimensions["south_north"].size)
@@ -625,6 +720,14 @@ def validate_hermes_output(
             raise ValueError(f"{nc_path}: Time length {nt} != {expected_steps}")
         if expected_kemit is not None and nz != expected_kemit:
             raise ValueError(f"{nc_path}: emissions_zdim {nz} != {expected_kemit}")
+        if expected_mminlu is not None:
+            got_mminlu = str(getattr(ds, "MMINLU", "")).strip()
+            if got_mminlu != expected_mminlu.strip():
+                raise ValueError(f"{nc_path}: MMINLU={got_mminlu!r} != expected {expected_mminlu.strip()!r}")
+        if expected_cen_lat is not None:
+            got_cen_lat = getattr(ds, "CEN_LAT", None)
+            if got_cen_lat is None or abs(float(got_cen_lat) - float(expected_cen_lat)) > 0.5:
+                raise ValueError(f"{nc_path}: CEN_LAT={got_cen_lat!r} != expected {expected_cen_lat!r}")
         e_vars = [v for v in ds.variables if v.startswith("E_")]
         if len(e_vars) < 30:
             raise ValueError(f"{nc_path}: expected >=30 E_* variables, found {len(e_vars)}")
@@ -791,8 +894,24 @@ def generate_wrfchemi(
     gfas_pp_dir = Path(os.path.realpath(paths["data_path"] / "ecmwf" / "gfas"))
     excl_set = {s.strip().lower() for s in (exclude_sectors or []) if s.strip()}
 
+    expected_mminlu: str | None = None
+    expected_cen_lat: float | None = None
+    if geo_em is not None:
+        geo_attrs = _extract_geo_global_attributes(Path(geo_em))
+        if "MMINLU" in geo_attrs:
+            expected_mminlu = str(geo_attrs["MMINLU"])
+        if "CEN_LAT" in geo_attrs:
+            expected_cen_lat = float(geo_attrs["CEN_LAT"])
+
     with tempfile.TemporaryDirectory(prefix="hermes_cli_") as tmp:
         tmp_dir = Path(tmp)
+        geo_attr_csv: Path | None = None
+        if geo_em is not None:
+            geo_attr_csv = _write_geo_global_attributes_csv(
+                Path(geo_em),
+                paths["input_dir"] / "data" / "global_attributes.csv",
+                tmp_dir / "global_attributes_geo.csv",
+            )
         _, aux_dir = _write_run_conf(
             base_conf,
             tmp_dir,
@@ -805,6 +924,7 @@ def generate_wrfchemi(
             timestep_type=ts_type,
             vertical_desc_path=vertical_desc_path,
             aux_suffix=aux_suffix,
+            output_attributes_path=geo_attr_csv,
         )
         aux_dir.mkdir(parents=True, exist_ok=True)
         eff_tasks, eff_day_workers, mem_info = resolve_memory_aware_concurrency(
@@ -835,6 +955,7 @@ def generate_wrfchemi(
                     timestep_type=ts_type,
                     vertical_desc_path=vertical_desc_path,
                     aux_suffix=aux_suffix,
+                    output_attributes_path=geo_attr_csv,
                 )
                 print(f"[HERMES-CLI] Initializing cold-start auxiliary grid files in {aux_dir} (1 rank)...", flush=True)
                 subprocess.run(
@@ -923,6 +1044,7 @@ def generate_wrfchemi(
                     timestep_type=ts_type,
                     vertical_desc_path=vertical_desc_path,
                     aux_suffix=aux_suffix,
+                    output_attributes_path=geo_attr_csv,
                 )
                 prepared_jobs.append((day_idx, chunk_dt, chunk_steps, run_conf, day_tmp / "out" / expected_fname))
 
@@ -968,15 +1090,19 @@ def generate_wrfchemi(
                 merged_local = tmp_dir / f"HERMESv3_{ts_type}_merged.nc"
                 _concat_hermes_netcdfs(part_paths, merged_local, start_dt)
 
+            tmp_dest = target_out.with_suffix(".nc.tmp")
+            shutil.copy2(merged_local, tmp_dest)
+            if geo_em is not None:
+                sync_wrfchemi_geo_attributes(tmp_dest, Path(geo_em))
             validate_hermes_output(
-                merged_local,
+                tmp_dest,
                 expected_nx,
                 expected_ny,
                 expected_steps,
                 expected_kemit=expected_kemit,
+                expected_mminlu=expected_mminlu,
+                expected_cen_lat=expected_cen_lat,
             )
-            tmp_dest = target_out.with_suffix(".nc.tmp")
-            shutil.copy2(merged_local, tmp_dest)
             os.replace(tmp_dest, target_out)
             print(f"[HERMES-CLI] Verified and wrote {target_out}", flush=True)
     return target_out
