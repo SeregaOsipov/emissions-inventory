@@ -836,6 +836,8 @@ def generate_wrfchemi(
     vertical_mode: str = "surface",
     exclude_sectors: list[str] | tuple[str, ...] | None = None,
     day_workers: int | str = 1,
+    validate_mosaic_flag: bool = True,
+    mosaic_mode: str = "auto",
 ) -> Path:
     repo_root = _repo_root()
     paths = _load_runtime_paths(repo_root, work_dir_override=work_dir)
@@ -851,6 +853,20 @@ def generate_wrfchemi(
     base_csv, vertical_desc_path, expected_kemit, aux_suffix = _resolve_vertical_config(
         vertical_mode, paths, repo_root, cross_table
     )
+    if validate_mosaic_flag:
+        from validate_mosaic import validate_mosaic
+
+        m_report = validate_mosaic(
+            cross_table=base_csv,
+            conf_path=base_conf,
+            data_path=paths["data_path"],
+            vertical_profile_path=repo_root / "data" / "profiles" / "vertical" / "Vertical_profile.csv",
+            mosaic_mode=mosaic_mode,
+            target_date=start_date,
+        )
+        if not m_report.passed:
+            errs = "; ".join(e for c in m_report.checks for e in c.errors)
+            raise RuntimeError(f"Mosaic validation failed for {base_csv} ({m_report.mode}): {errs}")
 
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     if end_date is not None:
@@ -1128,6 +1144,19 @@ def main() -> None:
     parser.add_argument("--gfas-lookback-days", type=int, default=5)
     parser.add_argument("--day-workers", default="1", help="Concurrent calendar days ('auto' or int) after Day-0 cache warm-up")
     parser.add_argument("--work-dir", type=Path, default=None, help="HERMES work dir root override")
+    parser.add_argument(
+        "--no-validate-mosaic",
+        dest="validate_mosaic",
+        action="store_false",
+        default=True,
+        help="Skip Phase D multi-inventory mosaic validation before HERMES dispatch",
+    )
+    parser.add_argument(
+        "--mosaic-mode",
+        choices=["auto", "operational", "legacy_aqaba_2017"],
+        default="auto",
+        help="Speciation multiplier enforcement mode for Phase D mosaic validation (default: auto)",
+    )
     args = parser.parse_args()
 
     excl = [s.strip() for s in args.exclude_sectors.split(",") if s.strip()]
@@ -1150,6 +1179,8 @@ def main() -> None:
         vertical_mode=args.vertical_mode,
         exclude_sectors=excl,
         day_workers=args.day_workers,
+        validate_mosaic_flag=args.validate_mosaic,
+        mosaic_mode=args.mosaic_mode,
     )
 
 

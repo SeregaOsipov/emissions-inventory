@@ -20,8 +20,8 @@ Acetone;c3h6o;kg m-2 s-1;115
 Ammonia;nh3;kg m-2 s-1;116
 Dimethyl Sulfide;c2h6s;kg m-2 s-1;117
 Ethane;c2h6;kg m-2 s-1;118
-Mean altitude of maximum injection above sea level;mami;m;119
-Altitude of plume top above sea level;apt;m;120
+Mean altitude of maximum injection above ground level (AGL, m);mami;m;119
+Altitude of plume top above ground level (AGL, ECMWF GRIB paramId 210120 'Plume top height above surface', m);apt;m;120
 Toluene;c7h8;kg m-2 s-1;231
 Benzene;c6h6;kg m-2 s-1;232
 Xylene;c8h10;kg m-2 s-1;233

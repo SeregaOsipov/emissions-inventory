@@ -47,7 +47,7 @@ EDGAR_2024_GHG;iro;2017;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_
 EDGAR_2024_GHG;mnm;2017;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E701;
 EDGAR_2024_GHG;nmm;2017;1;;;co2;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H007;E702;
 EDGAR_2024_GHG;pro_coal;2017;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
-EDGAR_2024_GHG;pro_fff;2017;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E700;
+EDGAR_2024_GHG;pro_fff;2017;1;;;co2;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E702;
 EDGAR_2024_GHG;pro_gas;2017;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
 EDGAR_2024_GHG;pro_oil;2017;1;;;ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W001;;H001;E701;
 EDGAR_2024_GHG;rco;2017;1;;;co2,ch4;<data_path>/EDGAR/2024_GHG/hermes_pp/yearly_mean;yearly;area;global;;;W003;;H003;E700;

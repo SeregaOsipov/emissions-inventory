@@ -405,6 +405,8 @@ def generate_icon_emissions(
     work_dir: Path | None = None,
     day_workers: int | str = 1,
     mechanism: str = "tracer",
+    validate_mosaic_flag: bool = True,
+    mosaic_mode: str = "auto",
 ) -> dict[str, dict]:
     """Generate hourly ICON-ART HERMESv3_GR emissions for one or more unstructured ICON domains."""
     if not domains:
@@ -422,6 +424,21 @@ def generate_icon_emissions(
     hermes_entry = repo_root / "models" / "hermesv3_gr" / "hermesv3_gr" / "hermes.py"
     base_conf = Path(conf) if conf else (repo_root / "conf" / default_conf_name)
     base_csv = Path(cross_table) if cross_table else (repo_root / "conf" / default_csv_name)
+
+    if validate_mosaic_flag:
+        from validate_mosaic import validate_mosaic
+
+        m_report = validate_mosaic(
+            cross_table=base_csv,
+            conf_path=base_conf,
+            data_path=paths["data_path"],
+            spec_path=repo_root / "data" / "profiles" / "speciation" / spec_filename,
+            mosaic_mode=mosaic_mode,
+            target_date=start_date,
+        )
+        if not m_report.passed:
+            errs = "; ".join(e for c in m_report.checks for e in c.errors)
+            raise RuntimeError(f"Mosaic validation failed for {base_csv} ({m_report.mode}): {errs}")
 
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     end_dt = start_dt + timedelta(hours=hours)
@@ -671,6 +688,19 @@ def main() -> None:
         default="tracer",
         help="ICON-ART chemical emission mechanism ('tracer'=11 species, 'cb05'=27 species)",
     )
+    parser.add_argument(
+        "--no-validate-mosaic",
+        dest="validate_mosaic",
+        action="store_false",
+        default=True,
+        help="Skip Phase D multi-inventory mosaic validation before HERMES dispatch",
+    )
+    parser.add_argument(
+        "--mosaic-mode",
+        choices=["auto", "operational", "legacy_aqaba_2017"],
+        default="auto",
+        help="Speciation multiplier enforcement mode for Phase D mosaic validation (default: auto)",
+    )
     args = parser.parse_args()
 
     domains = [parse_domain_spec(s) for s in args.domains]
@@ -692,6 +722,8 @@ def main() -> None:
         work_dir=args.work_dir,
         day_workers=args.day_workers,
         mechanism=args.mechanism,
+        validate_mosaic_flag=args.validate_mosaic,
+        mosaic_mode=args.mosaic_mode,
     )
 
 
