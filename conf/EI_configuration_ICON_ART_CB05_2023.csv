@@ -23,7 +23,7 @@ IASI_NH3_v4;edgar_bg_ind;2023;1;;;nh3;<data_path>/IASI_NH3_v4/monthly_mean;month
 IASI_NH3_v4;edgar_bg_agri;2023;1;;;nh3;<data_path>/IASI_NH3_v4/monthly_mean;monthly;area;global;;;W001;;H007;E098;EDGARv81_AP ags+mnm NH3 masked within 25 km of IASI_NH3_v4 agri points
 caseiro;;2017;0;;;bc;<data_path>/caseiroetal/yearly_mean;yearly;area;global;;M001;W001;;H001;E199;flaring BC from Caseiro et al. (1*bc operational
 viirs_flaring;;2023;1;;;bc;<data_path>/viirs_flaring/yearly_mean;yearly;point;global;;M001;W001;;H001;E199;VIIRS Nightfire MYC25Q4 point-source gas flaring BC (0.57 g/m3)
-CAMS-GLOB-SHIP_v32;;2022;1;;;co,nox_no,oc,ec,so4,ash,so2,co2,ch4,voc1,voc2,voc3,voc4,voc5,voc6,voc7,voc8,voc9,voc10,voc11,voc12,voc13,voc14,voc15,voc16,voc17,voc18,voc19,voc20,voc21,voc22,voc23,voc24,voc25;<data_path>/cams_glob_shipv32/daily_mean;daily;area;global;;;W001;;H001;E190;APs, GHGs, and speciated VOC (single non-duplicated entry)
+CAMS-GLOB-SHIP_v33;;2023;1;;;co,nox_no,oc,ec,so4,ash,so2,co2,ch4,voc1,voc2,voc3,voc4,voc5,voc6,voc7,voc8,voc9,voc10,voc11,voc12,voc13,voc14,voc15,voc16,voc17,voc18,voc19,voc20,voc21,voc22,voc23,voc24,voc25;<data_path>/cams_glob_shipv33/daily_mean;daily;area;global;;;W001;;H001;E190;APs, GHGs, and speciated VOC (single non-duplicated entry)
 EDGARv81_AP;ags;2022;1;;;nox_no2,pm10,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/monthly_mean;monthly;area;global;;;W001;;H007;E4833;
 EDGARv81_AP;awb;2022;1;;;nox_no2,co,nh3,pm10,bc,oc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/monthly_mean;monthly;area;global;;;W001;;H007;E3834;
 EDGARv81_AP;che;2022;1;;;nox_no2,co,pm10,bc,pm25;<data_path>/EDGAR/v81_AP/hermes_pp/monthly_mean;monthly;area;global;;;W003;;H004;E4835;

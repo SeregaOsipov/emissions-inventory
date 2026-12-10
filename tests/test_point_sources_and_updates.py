@@ -19,6 +19,8 @@ for p in (PREPROC_DIR, HERMES_PKG_ROOT):
 
 from hermesv3_gr.modules.emision_inventories.point_source_emission_inventory import PointSourceEmissionInventory
 from hermesv3_gr.modules.vertical.vertical import VerticalDistribution
+from hermesv3_gr.tools.netcdf_tools import create_bounds
+from cams_glob_ship_v33_preproc import load_shipping_voc_weights, resolve_corrected_lat_lon
 from iasi_nh3_v4_preproc import haversine_mask_2d
 from viirs_flaring_bc_preproc import compute_ef_g_m3, convert_annual_flares_to_point_df
 
@@ -139,6 +141,24 @@ class TestPointSourcesAndUpdates(unittest.TestCase):
                 self.assertEqual(sorted(ei2.location["layer"].unique().tolist()), [2])
                 ei2.point_source_by_cell()
                 self.assertAlmostEqual(float(ei2.emissions[0]["data"].sum()) * area, 5.0, places=5)
+
+    def test_cams_glob_ship_v33_lat_fix_and_voc_weights(self):
+        shifted_lat = np.linspace(-89.85, 90.05, 1800, dtype=np.float32)
+        raw_lon = np.linspace(-179.95, 179.95, 3600, dtype=np.float32)
+        lat_fix, lon_fix, was_fixed = resolve_corrected_lat_lon(shifted_lat, raw_lon)
+        self.assertTrue(was_fixed)
+        self.assertAlmostEqual(float(lat_fix[0]), -89.95, places=6)
+        self.assertAlmostEqual(float(lat_fix[-1]), 89.95, places=6)
+        b_lat = create_bounds(lat_fix)
+        self.assertAlmostEqual(float(np.asarray(b_lat).min()), -90.0, places=6)
+        self.assertAlmostEqual(float(np.asarray(b_lat).max()), 90.0, places=6)
+        self.assertAlmostEqual(float(lon_fix[0]), -179.95, places=6)
+        self.assertAlmostEqual(float(lon_fix[-1]), 179.95, places=6)
+
+        spec_xls = REPO_ROOT / "preproc" / "nmvoc" / "NMVOC_speciation_HTAP_v3.xls"
+        weights = load_shipping_voc_weights(spec_xls)
+        self.assertEqual(len(weights), 25)
+        self.assertAlmostEqual(sum(weights.values()), 1.0, delta=1e-4)
 
 
 if __name__ == "__main__":
