@@ -8,7 +8,7 @@ HERMESv3_GR anthropogenic, gas-flaring, point-source, shipping, and biomass-burn
 - `config.yaml`: Centralized runtime paths, cluster MPI rank profiles (`local_workstation`, `azure_rccg`, `shaheen`), and THOFA / full-year 2023 run metadata.
 - `cli/`:
   - `generate_wrfchemi.py`: Domain-agnostic WRF-Chem emission generator deriving LCC grid parameters directly from `geo_em.d0*.nc`, with `--vertical-mode surface|elevated` (`kemit=8`), `--day-workers auto`, and memory-aware concurrency.
-  - `generate_icon_emissions.py`: Unstructured ICON-ART netCDF-4 emission generator (`tracer` 11-species & `cb05` 27-species via `output_model=ICON_ART`).
+  - `generate_icon_emissions.py`: Unstructured ICON-ART netCDF-4 emission generator (`tracer` 11-species & `cb05` 27-species via `output_model=ICON_ART`), supporting both `--vertical-mode surface` and `--vertical-mode elevated` (`num_dims="3"`, `kemit=8` AGL slabs with `height_magl` & `height_bot_magl` via `WriterIconArt`, paired with `EI_configuration_ICON_ART*_2023_elevated.csv`).
   - `build_climatology_2023.py`: 366-day 2023 baseline fallback NetCDF builder per WRF domain.
   - `validate_mosaic.py`: Phase D automated mosaic audit verifying cross-table invariants, mutual exclusions, zero-leak spatial masking (`--deep`), and regional mass budgets.
 - `conf/`: HERMES `.conf` run configs and `EI_configuration_*.csv` inventory tables (`*_2023*.csv`, `*_ICON_ART*2023.csv`, legacy `*_AQABA_WRF_Chem_2017.csv`).

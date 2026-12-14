@@ -107,7 +107,7 @@ _CB05_ACTIVE_POSITIVE_SPECIES = (
 def _resolve_mechanism_spec(
     mechanism: str,
 ) -> tuple[dict[str, str], tuple[str, ...], str, str, str]:
-    """Return `(species_vars, active_positive, conf_name, csv_name, speciation_name)` for `mechanism`."""
+    """Return `(species_vars, active_positive, conf_name, csv_name, speciation_name)`."""
     mech = str(mechanism or "tracer").strip().lower()
     if mech == "tracer":
         return (
@@ -126,6 +126,20 @@ def _resolve_mechanism_spec(
             "Speciation_profile_ICON_ART_CB05.csv",
         )
     raise ValueError(f"Unsupported ICON emissions mechanism {mechanism!r}; expected 'tracer' or 'cb05'.")
+
+
+def _resolve_vertical_spec(
+    base_csv_name: str,
+    vertical_mode: str = "surface",
+) -> tuple[str, str]:
+    """Resolve `(cross_table_csv_name, vertical_description_csv_name)` for the requested vertical mode."""
+    vmode = str(vertical_mode or "surface").strip().lower()
+    if vmode not in ("surface", "elevated"):
+        raise ValueError(f"Unsupported vertical_mode {vertical_mode!r}; expected 'surface' or 'elevated'.")
+    if vmode == "elevated":
+        stem = base_csv_name[:-4] if base_csv_name.endswith(".csv") else base_csv_name
+        return f"{stem}_elevated.csv", "WRF_50lev_kemit8_vertical_description.csv"
+    return base_csv_name, "Surface_1layers_vertical_description.csv"
 
 
 def _wrap_lon_deg(lon_deg: np.ndarray) -> np.ndarray:
@@ -206,6 +220,7 @@ def _write_icon_hermes_conf(
     conf_name: str = "hermes_icon.conf",
     first_time: bool = False,
     speciation_filename: str = "Speciation_profile_ICON_ART.csv",
+    vertical_description_filename: str = "Surface_1layers_vertical_description.csv",
 ) -> Path:
     cp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
     cp.optionxform = str
@@ -232,9 +247,10 @@ def _write_icon_hermes_conf(
 
     cp["DOMAIN"]["output_model"] = "ICON_ART"
     cp["DOMAIN"]["domain_type"] = "regular"
-    cp["DOMAIN"]["vertical_description"] = str(
-        paths["input_dir"] / "data" / "profiles" / "vertical" / "Surface_1layers_vertical_description.csv"
-    )
+    vert_desc_path = repo_root / "data" / "profiles" / "vertical" / vertical_description_filename
+    if not vert_desc_path.is_file():
+        vert_desc_path = paths["input_dir"] / "data" / "profiles" / "vertical" / vertical_description_filename
+    cp["DOMAIN"]["vertical_description"] = str(vert_desc_path)
     cp["DOMAIN"]["auxiliary_files_path"] = str(aux_dir)
     cp["DOMAIN"]["lat_orig"] = str(reg_params["lat_orig"])
     cp["DOMAIN"]["lon_orig"] = str(reg_params["lon_orig"])
@@ -314,6 +330,7 @@ def validate_icon_emissions(
     max_rel_diff: float = 0.005,
     species_map: dict[str, str] | None = None,
     active_positive_species: tuple[str, ...] | None = None,
+    vertical_mode: str = "surface",
 ) -> dict[str, dict]:
     """Validate hourly + bracket files, NetCDF schema, finite fluxes, and mass conservation."""
     target_species = species_map or ICON_SPECIES_VARS
@@ -354,7 +371,15 @@ def validate_icon_emissions(
                     raise ValueError(f"{spath}: cell dim {ncells} != {expected_n_cells}")
                 if varname not in ds.variables:
                     raise ValueError(f"{spath}: missing emission variable {varname}")
-                arr = np.asarray(ds.variables[varname][:], dtype=np.float64)
+                var_obj = ds.variables[varname]
+                if str(vertical_mode).strip().lower() == "elevated":
+                    if "lev" not in ds.dimensions or int(ds.dimensions["lev"].size) < 2:
+                        raise ValueError(f"{spath}: elevated vertical_mode requires lev dim >= 2")
+                    if "height_magl" not in ds.variables:
+                        raise ValueError(f"{spath}: elevated vertical_mode requires height_magl coordinate")
+                    if var_obj.ndim != 3 or var_obj.dimensions[:2] != ("time", "lev"):
+                        raise ValueError(f"{spath}: {varname} must have dims ('time', 'lev', 'cell'), got {var_obj.dimensions}")
+                arr = np.asarray(var_obj[:], dtype=np.float64)
                 if not np.all(np.isfinite(arr)):
                     raise ValueError(f"{spath}: non-finite values in {varname}")
                 if np.any(arr < -1e-20):
@@ -405,6 +430,7 @@ def generate_icon_emissions(
     work_dir: Path | None = None,
     day_workers: int | str = 1,
     mechanism: str = "tracer",
+    vertical_mode: str = "surface",
     validate_mosaic_flag: bool = True,
     mosaic_mode: str = "auto",
 ) -> dict[str, dict]:
@@ -414,8 +440,12 @@ def generate_icon_emissions(
     if hours < 1:
         raise ValueError(f"Invalid hours={hours}; must be >= 1.")
 
-    species_vars, positive_species, default_conf_name, default_csv_name, spec_filename = (
+    species_vars, positive_species, default_conf_name, base_csv_name, spec_filename = (
         _resolve_mechanism_spec(mechanism)
+    )
+    default_csv_name, vert_desc_filename = _resolve_vertical_spec(
+        base_csv_name,
+        vertical_mode=vertical_mode,
     )
     repo_root = _repo_root()
     paths = _load_runtime_paths(repo_root, work_dir_override=work_dir)
@@ -504,6 +534,7 @@ def generate_icon_emissions(
                         conf_name="hermes_init.conf",
                         first_time=True,
                         speciation_filename=spec_filename,
+                        vertical_description_filename=vert_desc_filename,
                     )
                     print(f"[HERMES-ICON] Cold-start auxiliary init in {aux_dir} (1 rank)...", flush=True)
                     subprocess.run(
@@ -567,6 +598,7 @@ def generate_icon_emissions(
                         conf_name=f"hermes_day_{d_idx:03d}.conf",
                         first_time=False,
                         speciation_filename=spec_filename,
+                        vertical_description_filename=vert_desc_filename,
                     )
                     mpath = out_dir / f"hermes_manifest_{res_str}_{c_dt.strftime('%Y%m%d%H')}.json"
                     prepared_jobs.append((d_idx, c_dt, d_hours, run_conf, mpath))
@@ -620,6 +652,7 @@ def generate_icon_emissions(
             manifest_paths,
             species_map=species_vars,
             active_positive_species=positive_species,
+            vertical_mode=vertical_mode,
         )
         # Consolidate per-day manifests into a single domain summary file
         consolidated = out_dir / f"hermes_emissions_manifest_{res_str}.json"
@@ -689,6 +722,12 @@ def main() -> None:
         help="ICON-ART chemical emission mechanism ('tracer'=11 species, 'cb05'=27 species)",
     )
     parser.add_argument(
+        "--vertical-mode",
+        choices=["surface", "elevated"],
+        default="surface",
+        help="Vertical emission allocation: 'surface' (1 layer, 2D) or 'elevated' (kemit=8 0-725 m AGL, 3D)",
+    )
+    parser.add_argument(
         "--no-validate-mosaic",
         dest="validate_mosaic",
         action="store_false",
@@ -722,6 +761,7 @@ def main() -> None:
         work_dir=args.work_dir,
         day_workers=args.day_workers,
         mechanism=args.mechanism,
+        vertical_mode=args.vertical_mode,
         validate_mosaic_flag=args.validate_mosaic,
         mosaic_mode=args.mosaic_mode,
     )

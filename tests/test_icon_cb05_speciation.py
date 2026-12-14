@@ -113,6 +113,18 @@ class IconCb05SpeciationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gie._resolve_mechanism_spec("invalid")
 
+    def test_resolve_vertical_spec(self) -> None:
+        csv_s, vdesc_s = gie._resolve_vertical_spec("EI_configuration_ICON_ART_CB05_2023.csv", "surface")
+        self.assertEqual(csv_s, "EI_configuration_ICON_ART_CB05_2023.csv")
+        self.assertEqual(vdesc_s, "Surface_1layers_vertical_description.csv")
+
+        csv_e, vdesc_e = gie._resolve_vertical_spec("EI_configuration_ICON_ART_CB05_2023.csv", "elevated")
+        self.assertEqual(csv_e, "EI_configuration_ICON_ART_CB05_2023_elevated.csv")
+        self.assertEqual(vdesc_e, "WRF_50lev_kemit8_vertical_description.csv")
+
+        with self.assertRaises(ValueError):
+            gie._resolve_vertical_spec("EI_configuration_ICON_ART_CB05_2023.csv", "bad")
+
 
 if __name__ == "__main__":
     unittest.main()
